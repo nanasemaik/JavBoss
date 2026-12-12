@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"javboss/internal/common/logging"
@@ -32,6 +35,10 @@ type FileEntry struct {
 	DurationSec   int64
 	MediaInfo     models.MediaInfo
 	CloudScanMode bool
+	// Strm fields are set for .strm link files.
+	IsStrm        bool
+	StrmTarget    string // resolved playback target (absolute path or URL)
+	StrmAvailable bool
 }
 
 // Summary 汇总一次目录扫描产生的文件与目录变更数量。
@@ -43,6 +50,9 @@ type Summary struct {
 	Duration    time.Duration
 	Directories int
 	ReadErrors  int
+	// StrmFailures lists .strm entries that failed scraping or write-back
+	// during this scan, for the persisted scan summary/report.
+	StrmFailures []string
 }
 
 // makePathKey 生成目录内相对路径的唯一索引键。
@@ -99,7 +109,7 @@ func (m *Manager) scanDirectory(ctx context.Context, directory models.Directory,
 	}
 	defer finish()
 
-	javLinks := newJavLinkBatch(scanCtx)
+	javLinks := newJavLinkBatch(scanCtx, m.coverDir)
 	summary, err := runDirectoryScanWithSession(scanCtx, directory, javLinks)
 	return summary, err
 }
@@ -140,6 +150,7 @@ func runDirectoryScanWithSession(scanCtx context.Context, directory models.Direc
 	// 才记录完成时间并允许外层释放扫描会话。
 	finishJavLinkBatch(javLinks)
 	javLinksFinished = true
+	summary.StrmFailures = javLinks.failuresSnapshot()
 	if err := scanCtx.Err(); err != nil {
 		return nil, err
 	}
@@ -152,6 +163,7 @@ func runDirectoryScanWithSession(scanCtx context.Context, directory models.Direc
 			Removed:          summary.Removed,
 			DurationMS:       summary.Duration.Milliseconds(),
 			FinishedAtUnixMS: time.Now().UnixMilli(),
+			StrmFailures:     summary.StrmFailures,
 		}
 		if err := db.Default().UpdateDirectoryLastScanSummary(scanCtx, directory.ID, lastScanSummary); err != nil {
 			return nil, err
@@ -185,7 +197,7 @@ func (m *Manager) StartManualDirectoryScan(directory models.Directory) error {
 	}
 	go func() {
 		defer finish()
-		javLinks := newJavLinkBatch(scanCtx)
+		javLinks := newJavLinkBatch(scanCtx, m.coverDir)
 		_, scanErr := runDirectoryScanWithSession(scanCtx, directory, javLinks)
 		// 封面补漏是扫描完成后的目录级维护任务，不应继续占用扫描会话。
 		finish()
@@ -262,7 +274,8 @@ func walkAndReconcileVideoFiles(ctx context.Context, directory models.Directory,
 		}
 		// Count every visited file, including non-video files, before video filtering/probing.
 		progress.recordFile()
-		if !util.IsVideoCandidate(candidatePath) {
+		isStrm := util.IsStrmPath(candidatePath)
+		if !isStrm && !util.IsVideoCandidate(candidatePath) {
 			return nil
 		}
 
@@ -292,6 +305,9 @@ func walkAndReconcileVideoFiles(ctx context.Context, directory models.Directory,
 		if existingLoc, ok := state.existingLocationByPath[pathKey]; ok {
 			existingVideo := state.existingByID[existingLoc.VideoID]
 			if existingVideo != nil && existingVideo.Size == info.Size() && existingLoc.ModifiedAt.Equal(modTime) {
+				if isStrm {
+					refreshStrmAvailability(ctx, existingLoc, normalizedPath)
+				}
 				state.processedLocationIDs[existingLoc.ID] = struct{}{}
 				state.javLinks.Enqueue(existingLoc.ID)
 				if directory.CloudScanMode {
@@ -302,6 +318,10 @@ func walkAndReconcileVideoFiles(ctx context.Context, directory models.Directory,
 		}
 
 		logging.Info("scan file: root=%s path=%s size=%d", normalizedRoot, relativePath, info.Size())
+
+		if isStrm {
+			return upsertStrmEntry(ctx, directory, normalizedRoot, normalizedPath, relativePath, info, modTime, state, summary)
+		}
 
 		meta, err := util.ProbeVideoContext(ctx, normalizedPath)
 		if err != nil {
@@ -389,7 +409,7 @@ func upsertVideo(ctx context.Context, entry *FileEntry, state *syncState, summar
 		logging.Error("save video location failed, skip: path=%s err=%v", entry.AbsolutePath, err)
 		return nil
 	}
-	if !entry.CloudScanMode {
+	if !entry.CloudScanMode && !entry.IsStrm {
 		video.ModifiedAt = entry.ModifiedAt
 		screenshot.EnqueueThumbnailContext(ctx, video)
 	}
@@ -404,7 +424,13 @@ func upsertLocationForEntry(ctx context.Context, video *models.Video, entry *Fil
 		}
 		video.MediaInfo = entry.MediaInfo
 	}
-	loc, err := db.Default().UpsertVideoLocation(ctx, video.ID, entry.DirectoryID, entry.RelativePath, entry.ModifiedAt)
+	var loc *models.VideoLocation
+	var err error
+	if entry.IsStrm {
+		loc, err = db.Default().UpsertStrmVideoLocation(ctx, video.ID, entry.DirectoryID, entry.RelativePath, entry.ModifiedAt, entry.StrmTarget, entry.StrmAvailable)
+	} else {
+		loc, err = db.Default().UpsertVideoLocation(ctx, video.ID, entry.DirectoryID, entry.RelativePath, entry.ModifiedAt)
+	}
 	if err != nil {
 		return err
 	}
@@ -463,4 +489,90 @@ func cleanRelativePath(p string) string {
 		return ""
 	}
 	return filepath.ToSlash(cleaned)
+}
+
+// upsertStrmEntry ingests one .strm file. The target is never probed as a
+// video; identity is code+version so duplicates merge and moves keep history.
+// Unreachable targets are still ingested and marked unavailable.
+func upsertStrmEntry(ctx context.Context, directory models.Directory, root, absPath, relativePath string, info fs.FileInfo, modTime time.Time, state *syncState, summary *Summary) error {
+	rawTarget, err := util.ReadStrmTarget(absPath)
+	if err != nil {
+		logging.Error("read strm target failed path=%s err=%v", relativePath, err)
+		rawTarget = ""
+	}
+	target := util.ResolveStrmTarget(absPath, rawTarget)
+	identity := util.IdentifyStrm(filepath.Base(filepath.Dir(absPath)), info.Name(), rawTarget)
+	entry := &FileEntry{
+		DirectoryID:   directory.ID,
+		DirectoryPath: root,
+		RelativePath:  relativePath,
+		AbsolutePath:  absPath,
+		Filename:      info.Name(),
+		Size:          info.Size(),
+		ModifiedAt:    modTime,
+		Fingerprint:   identity.Fingerprint(directory.ID, relativePath),
+		CloudScanMode: directory.CloudScanMode,
+		IsStrm:        true,
+		StrmTarget:    target,
+		StrmAvailable: strmTargetAvailable(ctx, target),
+	}
+	return upsertVideo(ctx, entry, state, summary)
+}
+
+// refreshStrmAvailability rechecks a local .strm target on every scan (cheap
+// stat). HTTP targets keep their stored state until the .strm file changes,
+// so frequent automatic scans do not hammer remote servers.
+func refreshStrmAvailability(ctx context.Context, loc *models.VideoLocation, strmAbsPath string) {
+	rawTarget, err := util.ReadStrmTarget(strmAbsPath)
+	if err != nil {
+		return
+	}
+	target := util.ResolveStrmTarget(strmAbsPath, rawTarget)
+	if util.IsHTTPURL(target) {
+		return
+	}
+	available := localStrmTargetAvailable(target)
+	if target == loc.StrmTarget && available == loc.StrmAvailable {
+		return
+	}
+	if _, err := db.Default().UpsertStrmVideoLocation(ctx, loc.VideoID, loc.DirectoryID, loc.RelativePath, loc.ModifiedAt, target, available); err != nil {
+		logging.Error("refresh strm availability failed location=%d err=%v", loc.ID, err)
+		return
+	}
+	loc.StrmTarget = target
+	loc.StrmAvailable = available
+}
+
+func localStrmTargetAvailable(target string) bool {
+	if strings.TrimSpace(target) == "" {
+		return false
+	}
+	info, err := os.Stat(target)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// strmTargetAvailable checks local existence, or probes HTTP targets with a
+// short ranged request. Any failure marks the entry unavailable; it is still
+// ingested and scraped.
+func strmTargetAvailable(ctx context.Context, target string) bool {
+	if strings.TrimSpace(target) == "" {
+		return false
+	}
+	if !util.IsHTTPURL(target) {
+		return localStrmTargetAvailable(target)
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, target, nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Range", "bytes=0-0")
+	resp, err := util.DefaultCachedHTTPClient().Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+	return resp.StatusCode >= 200 && resp.StatusCode < 400
 }

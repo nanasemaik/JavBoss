@@ -125,7 +125,7 @@ func (store *Store) CreateDirectory(ctx context.Context, path string, cloudScanM
 
 // CreateDirectoryWithScanSettings commits the directory and its initial scan settings together,
 // so background scanners cannot observe the directory with temporary default settings.
-func (store *Store) CreateDirectoryWithScanSettings(ctx context.Context, path string, cloudScanMode bool, autoScanEnabled *bool, autoScanIntervalMinutes *int) (*models.Directory, error) {
+func (store *Store) CreateDirectoryWithScanSettings(ctx context.Context, path string, cloudScanMode bool, autoScanEnabled *bool, autoScanIntervalMinutes *int, strmWritebackEnabled *bool) (*models.Directory, error) {
 	var dir *models.Directory
 	err := store.conn.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		txStore := NewStore(tx)
@@ -134,7 +134,7 @@ func (store *Store) CreateDirectoryWithScanSettings(ctx context.Context, path st
 		if err != nil {
 			return err
 		}
-		dir, err = txStore.UpdateDirectoryScanSettings(ctx, dir.ID, autoScanEnabled, autoScanIntervalMinutes, nil)
+		dir, err = txStore.UpdateDirectoryScanSettings(ctx, dir.ID, autoScanEnabled, autoScanIntervalMinutes, nil, strmWritebackEnabled)
 		return err
 	})
 	if err != nil {
@@ -202,6 +202,7 @@ func (store *Store) UpdateDirectoryScanSettings(
 	autoScanEnabled *bool,
 	autoScanIntervalMinutes *int,
 	cloudScanMode *bool,
+	strmWritebackEnabled *bool,
 ) (*models.Directory, error) {
 	if id <= 0 {
 		return nil, errors.New("directory id cannot be zero")
@@ -209,6 +210,9 @@ func (store *Store) UpdateDirectoryScanSettings(
 	updates := map[string]any{}
 	if cloudScanMode != nil {
 		updates["cloud_scan_mode"] = *cloudScanMode
+	}
+	if strmWritebackEnabled != nil {
+		updates["strm_writeback_enabled"] = *strmWritebackEnabled
 	}
 	if autoScanEnabled != nil {
 		updates["auto_scan_enabled"] = *autoScanEnabled

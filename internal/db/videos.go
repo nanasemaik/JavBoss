@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"javboss/internal/models"
+	"javboss/internal/util"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -191,17 +192,19 @@ func videoFromLocation(loc models.VideoLocation) models.Video {
 	applyLocationFields(&video, loc)
 	video.Jav = loc.Jav
 	video.Locations = []models.VideoLocation{{
-		ID:           loc.ID,
-		VideoID:      loc.VideoID,
-		DirectoryID:  loc.DirectoryID,
-		RelativePath: loc.RelativePath,
-		Filename:     loc.Filename,
-		ModifiedAt:   loc.ModifiedAt,
-		JavID:        loc.JavID,
-		CreatedAt:    loc.CreatedAt,
-		UpdatedAt:    loc.UpdatedAt,
-		DirectoryRef: loc.DirectoryRef,
-		Jav:          loc.Jav,
+		ID:            loc.ID,
+		VideoID:       loc.VideoID,
+		DirectoryID:   loc.DirectoryID,
+		RelativePath:  loc.RelativePath,
+		Filename:      loc.Filename,
+		ModifiedAt:    loc.ModifiedAt,
+		JavID:         loc.JavID,
+		CreatedAt:     loc.CreatedAt,
+		UpdatedAt:     loc.UpdatedAt,
+		StrmTarget:    loc.StrmTarget,
+		StrmAvailable: loc.StrmAvailable,
+		DirectoryRef:  loc.DirectoryRef,
+		Jav:           loc.Jav,
 	}}
 	return video
 }
@@ -400,6 +403,12 @@ func applyLocationFields(video *models.Video, loc models.VideoLocation) {
 		video.Filename = filepath.Base(filepath.FromSlash(loc.RelativePath))
 	}
 	video.ModifiedAt = loc.ModifiedAt
+	if _, version, ok := util.ParseStrmFingerprint(video.Fingerprint); ok {
+		video.IsStrm = true
+		video.StrmVersion = version
+		available := loc.StrmAvailable
+		video.StrmAvailable = &available
+	}
 	video.JavID = loc.JavID
 	video.Jav = loc.Jav
 	video.DirectoryRef = loc.DirectoryRef

@@ -33,7 +33,7 @@ func TestDirectoryScanSummaryScanEmptyValue(t *testing.T) {
 	if err := summary.Scan(nil); err != nil {
 		t.Fatalf("scan empty directory summary: %v", err)
 	}
-	if summary != (DirectoryScanSummary{}) {
+	if !reflect.DeepEqual(summary, DirectoryScanSummary{}) {
 		t.Fatalf("empty directory summary = %+v", summary)
 	}
 }

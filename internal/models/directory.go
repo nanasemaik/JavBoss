@@ -16,6 +16,9 @@ type DirectoryScanSummary struct {
 	Removed          int   `json:"removed,omitempty"`
 	DurationMS       int64 `json:"duration_ms,omitempty"`
 	FinishedAtUnixMS int64 `json:"finished_at_unix_ms,omitempty"`
+	// StrmFailures lists .strm entries that could not be scraped or written
+	// back during the latest scan, for manual follow-up. No auto-retry.
+	StrmFailures []string `json:"strm_failures,omitempty"`
 }
 
 func (summary DirectoryScanSummary) Value() (driver.Value, error) {
@@ -67,4 +70,7 @@ type Directory struct {
 	AutoScanIntervalMinutes int                  `json:"auto_scan_interval_minutes" gorm:"not null;default:1"`
 	Enabled                 bool                 `json:"enabled" gorm:"not null;default:true"`
 	CloudScanMode           bool                 `json:"cloud_scan_mode" gorm:"not null;default:false"`
+	// StrmWritebackEnabled controls writing scraped images and NFO files back
+	// into .strm movie folders in this directory. Default off.
+	StrmWritebackEnabled bool `json:"strm_writeback_enabled" gorm:"not null;default:false"`
 }

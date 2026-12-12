@@ -21,6 +21,7 @@ import { zh } from '@/utils/i18n'
 import PhotoLibraryOutlinedIcon from '@mui/icons-material/PhotoLibraryOutlined'
 import { MovieEdit } from '@mui/icons-material'
 import WatchTimeIcons from '@/features/playback/components/WatchTimeIcons'
+import { strmBadgesForVideo } from '@/utils/strm'
 import VideoThumbnail from '@/features/video/components/VideoThumbnail'
 
 const coverButtonClassName =
@@ -187,14 +188,26 @@ export default function VideoCard({
           className="h-full w-full object-cover"
           loading="lazy"
         />
-        {javCode ? (
-          <div
-            className="absolute right-2 top-2 z-10 max-w-[calc(100%-1rem)] truncate rounded bg-black/70 px-2 py-1 text-xs text-white"
-            title={zh(`已刮削：${javCode}`, `Scraped: ${javCode}`)}
-          >
-            {zh(`已刮削 ${javCode}`, `Scraped ${javCode}`)}
-          </div>
-        ) : null}
+        <div className="absolute right-2 top-2 z-10 flex max-w-[calc(100%-1rem)] flex-col items-end gap-1">
+          {javCode ? (
+            <div
+              className="truncate rounded bg-black/70 px-2 py-1 text-xs text-white"
+              title={zh(`已刮削：${javCode}`, `Scraped: ${javCode}`)}
+            >
+              {zh(`已刮削 ${javCode}`, `Scraped ${javCode}`)}
+            </div>
+          ) : null}
+          {strmBadgesForVideo(video).map((badge) => (
+            <span
+              key={badge.key}
+              className={`rounded px-1.5 py-0.5 text-[10px] font-medium leading-none text-white ${
+                badge.key === 'strm-unavailable' ? 'bg-red-700/90' : 'bg-sky-700/90'
+              }`}
+            >
+              {badge.label}
+            </span>
+          ))}
+        </div>
         <div className="card-hover-focus-visible absolute bottom-2 left-2 z-10 opacity-0 transition-opacity group-hover/cover:opacity-100">
           <button
             type="button"

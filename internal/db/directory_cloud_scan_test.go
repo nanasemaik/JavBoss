@@ -6,7 +6,7 @@ func TestCreateDirectoryWithScanSettings(t *testing.T) {
 	deps := newTestDependencies()
 	openTestDB(deps, t)
 	enabled, interval := false, 30
-	dir, err := deps.store.CreateDirectoryWithScanSettings(t.Context(), t.TempDir(), true, &enabled, &interval)
+	dir, err := deps.store.CreateDirectoryWithScanSettings(t.Context(), t.TempDir(), true, &enabled, &interval, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -19,12 +19,12 @@ func TestCreateDirectoryWithScanSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	enabled, interval = true, 60
-	restored, err := deps.store.CreateDirectoryWithScanSettings(t.Context(), dir.Path, false, &enabled, &interval)
+	restored, err := deps.store.CreateDirectoryWithScanSettings(t.Context(), dir.Path, false, &enabled, &interval, nil)
 	if err != nil || restored.ID != dir.ID || restored.IsDelete || !restored.AutoScanEnabled || restored.AutoScanIntervalMinutes != interval || restored.CloudScanMode {
 		t.Fatalf("restored settings = %+v, %v", restored, err)
 	}
 	interval = 0
-	if _, err := deps.store.CreateDirectoryWithScanSettings(t.Context(), t.TempDir(), true, &enabled, &interval); err == nil {
+	if _, err := deps.store.CreateDirectoryWithScanSettings(t.Context(), t.TempDir(), true, &enabled, &interval, nil); err == nil {
 		t.Fatal("expected invalid interval to fail")
 	}
 	dirs, err := deps.store.ListDirectories(t.Context())
@@ -45,7 +45,7 @@ func TestDirectoryCloudScanModeCreateUpdateAndRestore(t *testing.T) {
 			t.Fatalf("created cloud mode = %t", dir.CloudScanMode)
 		}
 		for _, mode := range []bool{true, false} {
-			updated, err := deps.store.UpdateDirectoryScanSettings(t.Context(), dir.ID, nil, nil, &mode)
+			updated, err := deps.store.UpdateDirectoryScanSettings(t.Context(), dir.ID, nil, nil, &mode, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

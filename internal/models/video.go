@@ -27,6 +27,10 @@ type Video struct {
 	DirectoryRef        Directory        `json:"directory,omitempty" gorm:"-"`
 	Locations           []VideoLocation  `json:"locations,omitempty" gorm:"foreignKey:VideoID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE"`
 	Hidden              bool             `json:"hidden" gorm:"-"`
+	// Strm fields are derived from the primary location for API/UI badges.
+	IsStrm        bool   `json:"is_strm,omitempty" gorm:"-"`
+	StrmVersion   string `json:"strm_version,omitempty" gorm:"-"`
+	StrmAvailable *bool  `json:"strm_available,omitempty" gorm:"-"`
 }
 
 const JavScrapeOverrideSkip = ":skip"

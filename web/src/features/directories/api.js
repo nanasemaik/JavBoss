@@ -21,11 +21,18 @@ export async function createDirectory({
   cloud_scan_mode = false,
   auto_scan_enabled,
   auto_scan_interval_minutes,
+  strm_writeback_enabled = false,
 }) {
   const res = await fetchLibraryMutation('/directories', {
     method: 'POST',
     headers: jsonHeaders,
-    body: JSON.stringify({ path, cloud_scan_mode, auto_scan_enabled, auto_scan_interval_minutes }),
+    body: JSON.stringify({
+      path,
+      cloud_scan_mode,
+      auto_scan_enabled,
+      auto_scan_interval_minutes,
+      strm_writeback_enabled,
+    }),
   })
   if (!res.ok) {
     throw await apiError(res)

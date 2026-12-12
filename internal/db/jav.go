@@ -88,6 +88,12 @@ type JavScanVideo struct {
 	UpdatedAt         time.Time `gorm:"column:updated_at"`
 	DurationSec       int64     `gorm:"column:duration_sec"`
 	JavScrapeOverride string    `gorm:"column:jav_scrape_override"`
+	RelativePath      string    `gorm:"column:relative_path"`
+	DirectoryPath     string    `gorm:"column:directory_path"`
+	DirectoryID       int64     `gorm:"column:directory_id"`
+	Fingerprint       string    `gorm:"column:fingerprint"`
+	StrmWriteback     bool      `gorm:"column:strm_writeback_enabled"`
+	StrmScrapeFailed  bool      `gorm:"column:strm_scrape_failed"`
 }
 
 // JavUpdateInput contains user-editable JAV metadata fields.
@@ -2843,7 +2849,7 @@ func (store *Store) videosForJavScanQuery(ctx context.Context) *gorm.DB {
 		Joins("LEFT JOIN jav j ON j.id = vl.jav_id").
 		Where("COALESCE(d.is_delete, 0) = 0").
 		Where("COALESCE(d.missing, 0) = 0").
-		Select("vl.id AS location_id, vl.video_id, COALESCE(NULLIF(vl.filename, ''), vl.relative_path) AS filename, vl.jav_id, j.code AS jav_code, vl.updated_at, v.duration_sec, v.jav_scrape_override")
+		Select("vl.id AS location_id, vl.video_id, COALESCE(NULLIF(vl.filename, ''), vl.relative_path) AS filename, vl.jav_id, j.code AS jav_code, vl.updated_at, v.duration_sec, v.jav_scrape_override, vl.relative_path, d.path AS directory_path, vl.directory_id, v.fingerprint, d.strm_writeback_enabled, vl.strm_scrape_failed")
 }
 
 // GetJavByCode fetches a jav record by code.
@@ -4278,4 +4284,30 @@ func videoLocationHasJavIDTx(tx *gorm.DB, locationID, expectedVideoID, javID int
 		return false, nil
 	}
 	return loc.JavID != nil && *loc.JavID == javID, nil
+}
+
+// GetJavForWriteback loads a JAV with the relations needed to write Emby/
+// Jellyfin sidecar files (studio, series, idols, tags, sample images).
+func (store *Store) GetJavForWriteback(ctx context.Context, javID int64) (*models.Jav, error) {
+	if javID <= 0 {
+		return nil, errors.New("jav id must be positive")
+	}
+	var item models.Jav
+	if err := store.conn.WithContext(ctx).
+		Model(&models.Jav{}).
+		Preload("Studio").
+		Preload("Idols").
+		Preload("Series").
+		Where("jav.id = ?", javID).
+		First(&item).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("get jav for writeback: %w", err)
+	}
+	items := []models.Jav{item}
+	if err := store.attachVisibleJavTags(ctx, items); err != nil {
+		return nil, err
+	}
+	return &items[0], nil
 }

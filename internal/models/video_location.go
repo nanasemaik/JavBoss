@@ -14,6 +14,15 @@ type VideoLocation struct {
 	Jav          *Jav      `json:"jav,omitempty" gorm:"-"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
+	// StrmTarget is the resolved playback target for .strm locations
+	// (absolute local path or http(s) URL); empty for regular files.
+	StrmTarget string `json:"strm_target,omitempty" gorm:"not null;default:''"`
+	// StrmAvailable records whether the .strm target was reachable at the
+	// latest scan. Regular files keep the default true.
+	StrmAvailable bool `json:"strm_available" gorm:"not null;default:true"`
+	// StrmScrapeFailed marks a .strm entry whose scrape failed; automatic
+	// scans do not retry it until a manual scrape is requested.
+	StrmScrapeFailed bool `json:"strm_scrape_failed" gorm:"not null;default:false"`
 
 	Video        Video     `json:"-" gorm:"foreignKey:VideoID;references:ID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE"`
 	DirectoryRef Directory `json:"directory,omitempty" gorm:"foreignKey:DirectoryID;references:ID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT"`

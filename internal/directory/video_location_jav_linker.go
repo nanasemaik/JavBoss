@@ -21,22 +21,25 @@ const (
 )
 
 type javLinkBatch struct {
-	ctx     context.Context
-	tasks   chan int64
-	seen    map[int64]struct{}
-	mu      sync.Mutex
-	closed  bool
-	workers sync.WaitGroup
+	ctx      context.Context
+	coverDir string
+	tasks    chan int64
+	seen     map[int64]struct{}
+	mu       sync.Mutex
+	closed   bool
+	workers  sync.WaitGroup
+	failures []string
 }
 
-func newJavLinkBatch(ctx context.Context) *javLinkBatch {
+func newJavLinkBatch(ctx context.Context, coverDir string) *javLinkBatch {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	batch := &javLinkBatch{
-		ctx:   ctx,
-		tasks: make(chan int64, javLinkQueueSize),
-		seen:  make(map[int64]struct{}),
+		ctx:      ctx,
+		coverDir: coverDir,
+		tasks:    make(chan int64, javLinkQueueSize),
+		seen:     make(map[int64]struct{}),
 	}
 	for i := 0; i < javLinkWorkerCount; i++ {
 		batch.workers.Add(1)
@@ -90,7 +93,7 @@ func (b *javLinkBatch) worker() {
 		if err := b.ctx.Err(); err != nil {
 			return
 		}
-		if err := processVideoLocationJavLink(b.ctx, locationID); err != nil {
+		if err := processVideoLocationJavLink(b.ctx, b, locationID); err != nil {
 			if errors.Is(err, context.Canceled) {
 				return
 			}
@@ -115,7 +118,29 @@ func finishJavLinkBatch(batch *javLinkBatch) {
 	batch.Wait()
 }
 
-func processVideoLocationJavLink(ctx context.Context, locationID int64) error {
+// recordFailure adds a .strm scrape/write-back failure to the scan report.
+func (b *javLinkBatch) recordFailure(entry string) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.failures = append(b.failures, entry)
+	b.mu.Unlock()
+}
+
+func (b *javLinkBatch) failuresSnapshot() []string {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.failures) == 0 {
+		return nil
+	}
+	return append([]string(nil), b.failures...)
+}
+
+func processVideoLocationJavLink(ctx context.Context, batch *javLinkBatch, locationID int64) error {
 	v, err := db.Default().GetVideoForJavScan(ctx, locationID)
 	if err != nil || v == nil {
 		return err
@@ -127,17 +152,62 @@ func processVideoLocationJavLink(ctx context.Context, locationID int64) error {
 	}
 
 	filename := filepath.Base(filepath.FromSlash(v.Filename))
+	isStrm := util.IsStrmPath(filename) || util.IsStrmFingerprint(v.Fingerprint)
+	strmAbsPath := ""
+	if isStrm && v.DirectoryPath != "" && v.RelativePath != "" {
+		strmAbsPath = filepath.Join(v.DirectoryPath, filepath.FromSlash(v.RelativePath))
+	}
+	// writeback runs after a successful link (fresh or cached) when the
+	// directory opted in. Cached metadata is reused; no re-scrape happens.
+	writeback := func(javID int64, freshCoverURL string) {
+		if !isStrm || !v.StrmWriteback || javID <= 0 || strmAbsPath == "" {
+			return
+		}
+		jav, err := db.Default().GetJavForWriteback(ctx, javID)
+		if err != nil || jav == nil {
+			batch.recordFailure(filename + ": 加载元数据失败，无法写回图片/nfo")
+			return
+		}
+		coverDir := ""
+		if batch != nil {
+			coverDir = batch.coverDir
+		}
+		if err := writeStrmSidecars(ctx, coverDir, strmAbsPath, jav, freshCoverURL); err != nil {
+			logging.Error("strm writeback failed location=%s code=%s err=%v", filename, jav.Code, err)
+			batch.recordFailure(filename + ": 写回图片/nfo 失败: " + err.Error())
+		}
+	}
+	markScrapeFailed := func(reason string) {
+		if !isStrm {
+			return
+		}
+		if err := db.Default().SetVideoLocationStrmScrapeFailed(ctx, v.LocationID, true); err != nil {
+			logging.Error("mark strm scrape failed location=%d err=%v", v.LocationID, err)
+		}
+		batch.recordFailure(filename + ": " + reason)
+	}
+
 	forcedCode := forcedJavScrapeCode(override)
 	if forcedCode == "" {
 		if v.JavID != nil {
+			writeback(*v.JavID, "")
 			return nil
 		}
-		if v.DurationSec > 0 && v.DurationSec < 900 {
+		if isStrm && v.StrmScrapeFailed {
+			// Failed .strm scrapes are not retried automatically; a manual
+			// scrape (forced code) clears the mark.
+			return nil
+		}
+		if !isStrm && v.DurationSec > 0 && v.DurationSec < 900 {
 			return nil
 		}
 	} else if v.JavID != nil {
 		if strings.EqualFold(strings.TrimSpace(v.JavCode), forcedCode) {
-			return nil
+			// Manual re-scrape of the same code: refresh metadata below by
+			// clearing the link first, so the NFO gets updated data.
+			if !isStrm {
+				return nil
+			}
 		}
 		if err := db.Default().ClearVideoLocationJavIDForVideo(ctx, v.LocationID, v.VideoID, v.UpdatedAt); err != nil {
 			logging.Error("clear video location jav before forced scrape failed location=%d code=%s err=%v", v.LocationID, forcedCode, err)
@@ -147,36 +217,89 @@ func processVideoLocationJavLink(ctx context.Context, locationID int64) error {
 		v.JavCode = ""
 	}
 
-	possibleCodes := javScrapeCodesForVideo(filename, forcedCode)
+	var possibleCodes []string
+	if forcedCode != "" {
+		possibleCodes = []string{forcedCode}
+	} else if isStrm {
+		identity := strmIdentityForLocation(v, filename, strmAbsPath)
+		if identity.Code != "" {
+			possibleCodes = []string{identity.Code}
+		}
+	} else {
+		possibleCodes = javScrapeCodesForVideo(filename, forcedCode)
+	}
 	if len(possibleCodes) == 0 {
+		markScrapeFailed("无法识别番号")
 		return nil
 	}
 
-	if linked := linkExistingJav(ctx, v, possibleCodes); linked {
-		return nil
+	if forcedCode == "" {
+		if linked, javID := linkExistingJav(ctx, v, possibleCodes); linked {
+			if isStrm && v.StrmScrapeFailed {
+				_ = db.Default().SetVideoLocationStrmScrapeFailed(ctx, v.LocationID, false)
+			}
+			writeback(javID, "")
+			return nil
+		}
 	}
 
 	uncensoredPossibleCodes := util.ExtractUncensoredCodesFromName(filename)
-	if forcedCode != "" {
+	if forcedCode != "" || isStrm {
 		uncensoredPossibleCodes = possibleCodes
 	}
 	info, err := scrape.ResolveJavByCodes(ctx, possibleCodes, uncensoredPossibleCodes)
 	if errors.Is(err, scrape.ErrNotFound) {
+		markScrapeFailed("刮削网站未找到番号 " + strings.Join(possibleCodes, ","))
 		return nil
 	}
 	if err != nil {
+		markScrapeFailed("刮削失败: " + err.Error())
 		return err
 	}
-	if _, err := db.Default().SaveJavInfoAndLinkLocationForVideo(ctx, info, v.LocationID, v.VideoID, v.UpdatedAt); err != nil {
+	saved, err := db.Default().SaveJavInfoAndLinkLocationForVideo(ctx, info, v.LocationID, v.VideoID, v.UpdatedAt)
+	if err != nil {
 		logging.Error("link video location->jav failed provider=%s location=%s code=%s err=%v", info.Provider.String(), filename, info.Code, err)
-	} else {
-		logging.Info("link video location->jav success provider=%s location=%s code=%s", info.Provider.String(), filename, info.Code)
-		enqueueCover(info.Code)
+		markScrapeFailed("保存刮削结果失败: " + err.Error())
+		return nil
+	}
+	logging.Info("link video location->jav success provider=%s location=%s code=%s", info.Provider.String(), filename, info.Code)
+	enqueueCover(info.Code)
+	if isStrm {
+		_ = db.Default().SetVideoLocationStrmScrapeFailed(ctx, v.LocationID, false)
+		if saved != nil && len(info.SampleImages) > 0 {
+			images := make(models.JavSampleImages, 0, len(info.SampleImages))
+			for _, sample := range info.SampleImages {
+				images = append(images, models.JavSampleImage{ThumbnailURL: sample.ThumbnailURL, DetailURL: sample.DetailURL})
+			}
+			_, _ = db.Default().SetJavSampleImagesIfEmpty(ctx, saved.ID, images)
+		}
+		if saved != nil {
+			writeback(saved.ID, info.CoverURL)
+		}
 	}
 	return nil
 }
 
-func linkExistingJav(ctx context.Context, v *db.JavScanVideo, possibleCodes []string) bool {
+// strmIdentityForLocation resolves code+version with folder, filename, then
+// target-address priority.
+func strmIdentityForLocation(v *db.JavScanVideo, filename, strmAbsPath string) util.StrmIdentity {
+	folderName := ""
+	relDir := filepath.Dir(filepath.FromSlash(v.RelativePath))
+	if relDir != "." && relDir != "" {
+		folderName = filepath.Base(relDir)
+	} else if v.DirectoryPath != "" {
+		folderName = filepath.Base(v.DirectoryPath)
+	}
+	target := ""
+	if strmAbsPath != "" {
+		if raw, err := util.ReadStrmTarget(strmAbsPath); err == nil {
+			target = raw
+		}
+	}
+	return util.IdentifyStrm(folderName, filename, target)
+}
+
+func linkExistingJav(ctx context.Context, v *db.JavScanVideo, possibleCodes []string) (bool, int64) {
 	for _, code := range possibleCodes {
 		existJav, err := db.Default().GetJavByCode(ctx, code)
 		if err != nil {
@@ -191,9 +314,9 @@ func linkExistingJav(ctx context.Context, v *db.JavScanVideo, possibleCodes []st
 		} else {
 			enqueueCover(existJav.Code)
 		}
-		return true
+		return true, existJav.ID
 	}
-	return false
+	return false, 0
 }
 
 func javScrapeCodesForVideo(filename, forcedCode string) []string {

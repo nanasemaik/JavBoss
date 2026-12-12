@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"sync"
 	"testing"
@@ -109,7 +110,7 @@ func TestStopDirectoryScanAPI(t *testing.T) {
 	request(http.MethodPost, "/directories/invalid/scan/stop", http.StatusBadRequest)
 	request(http.MethodPost, "/directories/999/scan/stop", http.StatusNotFound)
 	stored, err := db.Default().GetDirectory(t.Context(), dir.ID)
-	if err != nil || !stored.AutoScanEnabled || stored.AutoScanIntervalMinutes != dir.AutoScanIntervalMinutes || stored.LastScanSummary != (models.DirectoryScanSummary{}) {
+	if err != nil || !stored.AutoScanEnabled || stored.AutoScanIntervalMinutes != dir.AutoScanIntervalMinutes || !reflect.DeepEqual(stored.LastScanSummary, models.DirectoryScanSummary{}) {
 		t.Fatalf("stop changed settings or recorded a completed scan: %+v, %v", stored, err)
 	}
 }

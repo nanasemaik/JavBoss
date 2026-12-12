@@ -72,29 +72,45 @@ func (store *Store) VideoLocationsByDirectory(ctx context.Context, directoryID i
 
 // UpsertVideoLocation records or updates the on-disk location for a video.
 func (store *Store) UpsertVideoLocation(ctx context.Context, videoID, directoryID int64, relativePath string, modifiedAt time.Time) (*models.VideoLocation, error) {
+	return store.upsertVideoLocation(ctx, videoID, directoryID, relativePath, modifiedAt, "", true)
+}
+
+// UpsertStrmVideoLocation records a .strm location with its resolved target
+// and availability from the latest scan.
+func (store *Store) UpsertStrmVideoLocation(ctx context.Context, videoID, directoryID int64, relativePath string, modifiedAt time.Time, strmTarget string, strmAvailable bool) (*models.VideoLocation, error) {
+	return store.upsertVideoLocation(ctx, videoID, directoryID, relativePath, modifiedAt, strmTarget, strmAvailable)
+}
+
+func (store *Store) upsertVideoLocation(ctx context.Context, videoID, directoryID int64, relativePath string, modifiedAt time.Time, strmTarget string, strmAvailable bool) (*models.VideoLocation, error) {
 	relativePath = cleanRelativePathForDB(relativePath)
 	filename := filepath.Base(filepath.FromSlash(relativePath))
 	if videoID <= 0 || directoryID <= 0 || relativePath == "" {
 		return nil, errors.New("video_id, directory_id, and relative_path are required")
 	}
 
-	loc := models.VideoLocation{
-		VideoID:      videoID,
-		DirectoryID:  directoryID,
-		RelativePath: relativePath,
-		Filename:     filename,
-		ModifiedAt:   modifiedAt,
+	// Map create so a false strm_available is stored instead of the column
+	// default (GORM omits zero-value struct fields with defaults).
+	loc := map[string]any{
+		"video_id":       videoID,
+		"directory_id":   directoryID,
+		"relative_path":  relativePath,
+		"filename":       filename,
+		"modified_at":    modifiedAt,
+		"strm_target":    strmTarget,
+		"strm_available": strmAvailable,
 	}
 	tx := store.conn.WithContext(ctx)
-	if err := tx.Clauses(clause.OnConflict{
+	if err := tx.Model(&models.VideoLocation{}).Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "directory_id"}, {Name: "relative_path"}},
 		DoUpdates: clause.Assignments(map[string]any{
-			"video_id":    videoID,
-			"filename":    filename,
-			"modified_at": modifiedAt,
-			"updated_at":  gorm.Expr("CURRENT_TIMESTAMP"),
+			"video_id":       videoID,
+			"filename":       filename,
+			"modified_at":    modifiedAt,
+			"strm_target":    strmTarget,
+			"strm_available": strmAvailable,
+			"updated_at":     gorm.Expr("CURRENT_TIMESTAMP"),
 		}),
-	}).Create(&loc).Error; err != nil {
+	}).Create(loc).Error; err != nil {
 		return nil, fmt.Errorf("upsert video location: %w", err)
 	}
 
@@ -169,7 +185,7 @@ func (store *Store) GetPrimaryVideoLocation(ctx context.Context, videoID int64) 
 		Joins("JOIN directory ON directory.id = video_location.directory_id").
 		Where("video_location.video_id = ?", videoID).
 		Where(activeDirectoryWhereSQL("directory")).
-		Order("video_location.id").
+		Order("video_location.strm_available DESC, video_location.id").
 		Preload("DirectoryRef").
 		First(&loc).Error
 	if err != nil {
@@ -393,4 +409,40 @@ func cleanRelativePathForDB(p string) string {
 		return ""
 	}
 	return filepath.ToSlash(cleaned)
+}
+
+// ListActiveVideoLocations returns every active location for a video,
+// available .strm targets first. Used for playback fallback across
+// duplicate .strm copies merged into one video.
+func (store *Store) ListActiveVideoLocations(ctx context.Context, videoID int64) ([]models.VideoLocation, error) {
+	if videoID <= 0 {
+		return nil, errors.New("video id cannot be zero")
+	}
+	var locations []models.VideoLocation
+	if err := store.conn.WithContext(ctx).
+		Model(&models.VideoLocation{}).
+		Joins("JOIN directory ON directory.id = video_location.directory_id").
+		Where("video_location.video_id = ?", videoID).
+		Where(activeDirectoryWhereSQL("directory")).
+		Order("video_location.strm_available DESC, video_location.id").
+		Preload("DirectoryRef").
+		Find(&locations).Error; err != nil {
+		return nil, fmt.Errorf("list active video locations: %w", err)
+	}
+	return locations, nil
+}
+
+// SetVideoLocationStrmScrapeFailed records or clears the scrape-failed mark
+// that suppresses automatic retries for a .strm location.
+func (store *Store) SetVideoLocationStrmScrapeFailed(ctx context.Context, locationID int64, failed bool) error {
+	if locationID <= 0 {
+		return errors.New("location id cannot be zero")
+	}
+	if err := store.conn.WithContext(ctx).
+		Model(&models.VideoLocation{}).
+		Where("id = ?", locationID).
+		Update("strm_scrape_failed", failed).Error; err != nil {
+		return fmt.Errorf("update strm scrape failed flag: %w", err)
+	}
+	return nil
 }

@@ -5,6 +5,7 @@ import JavCoverCropModal from '@/features/jav/components/JavCoverCropModal'
 import useJavItemActions from '@/features/jav/hooks/useJavItemActions'
 import { JavCoverImage, IdolTagList, JavTagList } from '@/features/jav/components/JavCardTags'
 import { zh } from '@/utils/i18n'
+import { strmBadgesForJavItem } from '@/utils/strm'
 import { Rating, Popper } from '@mui/material'
 import FavoriteRoundedIcon from '@mui/icons-material/FavoriteRounded'
 import FavoriteBorderRoundedIcon from '@mui/icons-material/FavoriteBorderRounded'
@@ -465,7 +466,10 @@ export default function JavCard(props) {
             title={titleText}
             style={titleClampStyle}
           >
-            {codeText || item?.is_uncensored === true || videoCount > 1 ? (
+            {codeText ||
+            item?.is_uncensored === true ||
+            videoCount > 1 ||
+            strmBadgesForJavItem(item).length > 0 ? (
               <>
                 <span className="inline-flex items-center gap-1 align-baseline">
                   {codeText ? (
@@ -478,6 +482,16 @@ export default function JavCard(props) {
                       {zh('无码', 'Uncensored')}
                     </span>
                   ) : null}
+                  {strmBadgesForJavItem(item).map((badge) => (
+                    <span
+                      key={badge.key}
+                      className={`whitespace-nowrap rounded px-1 py-0.5 text-[10px] font-medium leading-none text-white ${
+                        badge.key === 'strm-unavailable' ? 'bg-red-700' : 'bg-sky-700'
+                      }`}
+                    >
+                      {badge.label}
+                    </span>
+                  ))}
                   {videoCount > 1 ? (
                     <span
                       role="img"

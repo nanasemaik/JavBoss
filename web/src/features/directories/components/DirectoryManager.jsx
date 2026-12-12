@@ -257,6 +257,38 @@ function CloudScanModeSwitch({ id, checked, onChange, disabled }) {
   )
 }
 
+function StrmWritebackSwitch({ id, checked, onChange, disabled }) {
+  return (
+    <div className="px-4 py-3">
+      <label htmlFor={id} className="flex cursor-pointer items-center justify-between gap-4">
+        <span className="text-sm font-medium text-zinc-900 dark:text-ui-text">
+          {zh('strm 写回图片和 nfo', 'Write strm artwork and NFO')}
+        </span>
+        <Switch
+          size="small"
+          checked={checked}
+          onChange={(event) => onChange(event.target.checked)}
+          disabled={disabled}
+          slotProps={{
+            input: {
+              id,
+              name: 'strm_writeback_enabled',
+              role: 'switch',
+              'aria-describedby': `${id}-help`,
+            },
+          }}
+        />
+      </label>
+      <p id={`${id}-help`} className="mt-0.5 text-xs text-zinc-500 dark:text-ui-faint">
+        {zh(
+          '开启后，刮削会把缺失的 backdrop.jpg、poster.jpg、截图写回 strm 所在文件夹，并覆盖更新番号 nfo；已有图片不覆盖。关闭时 strm 照样入库、刮削和播放。',
+          'When on, scraping writes missing backdrop.jpg, poster.jpg and shots back into the strm folder and overwrites the code NFO; existing artwork is kept. When off, strm entries still scan, scrape and play.'
+        )}
+      </p>
+    </div>
+  )
+}
+
 export default function DirectoryManager({
   open,
   directories,
@@ -293,6 +325,7 @@ export default function DirectoryManager({
   const [scanSettingsDirectory, setScanSettingsDirectory] = useState(null)
   const [scanSettingsEnabled, setScanSettingsEnabled] = useState(false)
   const [scanSettingsCloudMode, setScanSettingsCloudMode] = useState(false)
+  const [scanSettingsStrmWriteback, setScanSettingsStrmWriteback] = useState(false)
   const [scanSettingsIntervalMinutes, setScanSettingsIntervalMinutes] = useState('1')
   const [savingScanSettingsId, setSavingScanSettingsId] = useState(null)
   const [scanSettingsError, setScanSettingsError] = useState('')
@@ -560,6 +593,7 @@ export default function DirectoryManager({
     setScanSettingsDirectory(dir)
     setScanSettingsEnabled(Boolean(dir.auto_scan_enabled))
     setScanSettingsCloudMode(Boolean(dir.cloud_scan_mode))
+    setScanSettingsStrmWriteback(Boolean(dir.strm_writeback_enabled))
     setScanSettingsIntervalMinutes(String(Number(dir.auto_scan_interval_minutes) || 1))
     setScanSettingsError('')
     setRowErrorId(null)
@@ -589,6 +623,7 @@ export default function DirectoryManager({
         auto_scan_enabled: scanSettingsEnabled,
         auto_scan_interval_minutes: intervalMinutes,
         cloud_scan_mode: scanSettingsCloudMode,
+        strm_writeback_enabled: scanSettingsStrmWriteback,
       }
       if (id) {
         await onUpdate?.(id, settings)
@@ -636,7 +671,10 @@ export default function DirectoryManager({
             const scanModeDisplay = d.cloud_scan_mode
               ? zh('网盘模式', 'Cloud drive mode')
               : zh('普通模式', 'Normal mode')
-            const scanSettingsDisplay = `${zh('扫描设置：', 'Scan settings: ')}${scanScheduleDisplay} · ${scanModeDisplay}`
+            const scanSettingsDisplay = `${zh('扫描设置：', 'Scan settings: ')}${scanScheduleDisplay} · ${scanModeDisplay}${d.strm_writeback_enabled ? ` · ${zh('strm 写回', 'strm write-back')}` : ''}`
+            const strmFailures = Array.isArray(d.last_scan_summary?.strm_failures)
+              ? d.last_scan_summary.strm_failures
+              : []
             const working =
               savingId === d.id ||
               savingEnabledId === d.id ||
@@ -797,6 +835,23 @@ export default function DirectoryManager({
                           </span>
                         </Tooltip>
                       </div>
+                      {strmFailures.length > 0 && (
+                        <details className="w-full text-xs text-red-600 dark:text-red-300">
+                          <summary className="cursor-pointer">
+                            {zh(
+                              `strm 刮削/写回失败 ${strmFailures.length} 项（不自动重试，请手动处理）`,
+                              `${strmFailures.length} strm scrape/write-back failures (no auto-retry)`
+                            )}
+                          </summary>
+                          <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                            {strmFailures.map((failure, index) => (
+                              <li key={index} className="break-all">
+                                {failure}
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
                     </div>
                   )}
                   {rowErrorId === d.id && rowErrorMsg && (
@@ -1412,6 +1467,12 @@ export default function DirectoryManager({
             id="directory-cloud-scan"
             checked={scanSettingsCloudMode}
             onChange={setScanSettingsCloudMode}
+            disabled={scanSettingsSaving}
+          />
+          <StrmWritebackSwitch
+            id="directory-strm-writeback"
+            checked={scanSettingsStrmWriteback}
+            onChange={setScanSettingsStrmWriteback}
             disabled={scanSettingsSaving}
           />
           {scanSettingsRunning && (

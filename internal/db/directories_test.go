@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -101,7 +102,7 @@ func TestUpdateDirectoryLastScanSummary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list directories: %v", err)
 	}
-	if len(items) != 1 || items[0].LastScanSummary != want {
+	if len(items) != 1 || !reflect.DeepEqual(items[0].LastScanSummary, want) {
 		t.Fatalf("last scan summary = %+v, want %+v", items, want)
 	}
 }
@@ -112,6 +113,7 @@ func TestDirectorySchemaIncludesLastScanSummary(t *testing.T) {
 	assertTableColumns(t, gdb, "directory", []string{
 		"id", "path", "missing", "is_delete", "created_at", "updated_at", "last_scan_summary",
 		"auto_scan_enabled", "auto_scan_interval_minutes", "enabled", "cloud_scan_mode",
+		"strm_writeback_enabled",
 	})
 }
 
@@ -272,14 +274,14 @@ func TestDirectoryAutoScanSettingsDefaultAndUpdate(t *testing.T) {
 	if err := deps.store.UpdateDirectoryLastScanSummary(ctx, dir.ID, wantSummary); err != nil {
 		t.Fatalf("set directory scan summary: %v", err)
 	}
-	updated, err := deps.store.UpdateDirectoryScanSettings(ctx, dir.ID, &enabled, &intervalMinutes, nil)
+	updated, err := deps.store.UpdateDirectoryScanSettings(ctx, dir.ID, &enabled, &intervalMinutes, nil, nil)
 	if err != nil {
 		t.Fatalf("update directory auto scan settings: %v", err)
 	}
 	if updated == nil || updated.AutoScanEnabled || updated.AutoScanIntervalMinutes != intervalMinutes {
 		t.Fatalf("updated auto scan settings = %#v, want disabled and %d minutes", updated, intervalMinutes)
 	}
-	if updated.LastScanSummary != wantSummary {
+	if !reflect.DeepEqual(updated.LastScanSummary, wantSummary) {
 		t.Fatalf("scan settings update changed last scan summary: got %+v want %+v", updated.LastScanSummary, wantSummary)
 	}
 }

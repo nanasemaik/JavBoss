@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -559,7 +560,7 @@ func TestScanDirectoryPersistsLatestSuccessfulSummary(t *testing.T) {
 	if err := gdb.First(&afterCanceled, dir.ID).Error; err != nil {
 		t.Fatalf("reload directory after canceled scan: %v", err)
 	}
-	if afterCanceled.LastScanSummary != got {
+	if !reflect.DeepEqual(afterCanceled.LastScanSummary, got) {
 		t.Fatalf(
 			"canceled scan replaced successful summary: got %+v, want %+v",
 			afterCanceled.LastScanSummary,
@@ -648,7 +649,7 @@ func TestLoadDirectoryIfAutomaticScanDueRechecksLatestState(t *testing.T) {
 	}
 	now := time.Now()
 	enabled := false
-	if _, err := db.Default().UpdateDirectoryScanSettings(t.Context(), dir.ID, &enabled, nil, nil); err != nil {
+	if _, err := db.Default().UpdateDirectoryScanSettings(t.Context(), dir.ID, &enabled, nil, nil, nil); err != nil {
 		t.Fatalf("disable automatic scan: %v", err)
 	}
 	current, err := loadDirectoryIfAutomaticScanDue(t.Context(), dir.ID, now)
@@ -661,7 +662,7 @@ func TestLoadDirectoryIfAutomaticScanDueRechecksLatestState(t *testing.T) {
 
 	enabled = true
 	intervalMinutes := 60
-	if _, err := db.Default().UpdateDirectoryScanSettings(t.Context(), dir.ID, &enabled, &intervalMinutes, nil); err != nil {
+	if _, err := db.Default().UpdateDirectoryScanSettings(t.Context(), dir.ID, &enabled, &intervalMinutes, nil, nil); err != nil {
 		t.Fatalf("enable automatic scan: %v", err)
 	}
 	if err := db.Default().UpdateDirectoryLastScanSummary(t.Context(), dir.ID, models.DirectoryScanSummary{

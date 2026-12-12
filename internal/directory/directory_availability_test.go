@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"javboss/internal/db"
@@ -105,7 +106,7 @@ func TestRefreshDirectoryAvailability(t *testing.T) {
 			if stored.Missing != tc.wantMissing {
 				t.Fatalf("missing = %t, want %t", stored.Missing, tc.wantMissing)
 			}
-			if stored.Enabled || stored.AutoScanEnabled || stored.IsDelete != dir.IsDelete || stored.LastScanSummary != dir.LastScanSummary {
+			if stored.Enabled || stored.AutoScanEnabled || stored.IsDelete != dir.IsDelete || !reflect.DeepEqual(stored.LastScanSummary, dir.LastScanSummary) {
 				t.Fatalf("availability check changed directory settings or scan summary: %+v", stored)
 			}
 			if err := database.First(&location, location.ID).Error; err != nil {

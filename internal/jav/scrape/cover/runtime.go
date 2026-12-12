@@ -27,3 +27,29 @@ func Exists(code string) bool {
 
 // Enabled reports whether background cover downloads are configured.
 func Enabled() bool { return active.Load() != nil }
+
+// Ensure downloads the cover for code synchronously when it is not cached
+// yet, returning the cached file path. Used by .strm sidecar write-back,
+// which needs the cover file during the scan rather than in the background.
+func Ensure(ctx context.Context, code string) (string, bool) {
+	q := active.Load()
+	if q == nil {
+		return "", false
+	}
+	if path, ok := FindPath(q.coverDir, code); ok {
+		return path, true
+	}
+	if err := downloadCoverFromProviders(ctx, q.coverDir, q.providers, code); err != nil {
+		return "", false
+	}
+	return FindPath(q.coverDir, code)
+}
+
+// Dir returns the configured cover directory, or "" when disabled.
+func Dir() string {
+	q := active.Load()
+	if q == nil {
+		return ""
+	}
+	return q.coverDir
+}
