@@ -336,6 +336,9 @@ func resolveVideoStreamTarget(c *gin.Context) (*models.Video, string, int64, err
 	if err != nil {
 		return nil, "", 0, err
 	}
+	if video.IsEmptyFolder {
+		return nil, "", 0, errors.New("no video file for empty folder entry")
+	}
 	if util.IsStrmPath(fullPath) {
 		// .strm entries play through mpv with the resolved target address;
 		// the web player does not stream them.
@@ -373,6 +376,8 @@ func respondPlaybackError(c *gin.Context, err error) {
 		respondLocalizedError(c, http.StatusConflict, "视频文件已修改，请重新扫描所在目录后再播放", "The video file has changed. Rescan its directory before playing.")
 	case strings.Contains(err.Error(), "ffmpeg not found"), strings.Contains(err.Error(), "ffprobe not found"):
 		respondLocalizedError(c, http.StatusServiceUnavailable, "缺少网页播放器所需组件", err.Error())
+	case strings.Contains(err.Error(), "no video file"):
+		respondLocalizedError(c, http.StatusUnprocessableEntity, "无视频文件，无法播放", "No video file to play")
 	case strings.Contains(err.Error(), "browser playback is not supported"):
 		respondLocalizedError(c, http.StatusUnprocessableEntity, "当前视频不支持网页播放器播放", "This video cannot be played in the web player")
 	case strings.Contains(err.Error(), "invalid segment"), strings.Contains(err.Error(), "invalid id"), strings.Contains(err.Error(), "invalid location_id"), strings.Contains(err.Error(), "invalid path"):
@@ -478,7 +483,20 @@ func openVideoFile(c *gin.Context) {
 	if err := ensureVideoFileExists(c, fullPath); err != nil {
 		return
 	}
-	if util.IsStrmPath(fullPath) {
+	if isDirectoryPath(fullPath) {
+		// Empty-folder entry: only playable if a merged copy has a file.
+		videoID := resolvePlaybackVideoID(c.Request.Context(), 0, dirPath, fullPath)
+		target, _ := resolvePlayableTargetForVideo(c.Request.Context(), videoID)
+		if target == "" {
+			respondLocalizedError(c, http.StatusNotFound, "无视频文件，无法播放", "No video file to play")
+			return
+		}
+		if util.IsHTTPURL(target) {
+			respondLocalizedError(c, http.StatusNotFound, "strm 地址为网络地址，请使用 MPV 播放", "The strm target is remote; play it with MPV")
+			return
+		}
+		fullPath = target
+	} else if util.IsStrmPath(fullPath) {
 		target := resolveStrmPlaybackTarget(c.Request.Context(), 0, fullPath)
 		if target == "" || util.IsHTTPURL(target) {
 			respondLocalizedError(c, http.StatusNotFound, "strm 地址失效或为网络地址，请使用 MPV 播放", "The strm target is unavailable or remote; play it with MPV")
@@ -510,7 +528,19 @@ func playVideoFile(c *gin.Context) {
 	}
 	videoID := resolvePlaybackVideoID(c.Request.Context(), req.VideoID, dirPath, fullPath)
 	playPath := fullPath
-	if util.IsStrmPath(fullPath) {
+	subtitleBase := fullPath
+	if isDirectoryPath(fullPath) {
+		// Empty-folder entry: fall back to a merged playable copy, if any.
+		target, base := resolvePlayableTargetForVideo(c.Request.Context(), videoID)
+		if target == "" {
+			respondLocalizedError(c, http.StatusNotFound, "无视频文件，无法播放", "No video file to play")
+			return
+		}
+		playPath = target
+		if base != "" {
+			subtitleBase = base
+		}
+	} else if util.IsStrmPath(fullPath) {
 		playPath = resolveStrmPlaybackTarget(c.Request.Context(), videoID, fullPath)
 		if playPath == "" {
 			respondLocalizedError(c, http.StatusNotFound, "strm 地址失效，无法播放", "The strm target is unavailable")
@@ -523,7 +553,7 @@ func playVideoFile(c *gin.Context) {
 	}
 	if err := mpv.PlayVideo(playPath, mpv.PlayOptions{
 		NewWatchReporter:      localPlaybackReporter(videoID, 0, dirPath, fullPath),
-		ResolveSubtitle:       localSubtitleResolver(videoID, 0, fullPath),
+		ResolveSubtitle:       localSubtitleResolver(videoID, 0, subtitleBase),
 		SaveSubtitleOffset:    localSubtitleOffsetSaver(videoID),
 		SaveSubtitleSelection: localSubtitleSelectionSaver(videoID),
 		DataDir:               dataDir,
@@ -605,7 +635,18 @@ func playVideoPlaylist(c *gin.Context) {
 			return
 		}
 		playPath := fullPath
-		if util.IsStrmPath(fullPath) {
+		subtitleBase := fullPath
+		if location.IsEmptyFolder {
+			target, base := resolvePlayableTargetForVideo(c.Request.Context(), requested.VideoID)
+			if target == "" {
+				respondLocalizedError(c, http.StatusNotFound, "播放列表中包含无视频文件的条目，无法播放", "A playlist entry has no video file to play")
+				return
+			}
+			playPath = target
+			if base != "" {
+				subtitleBase = base
+			}
+		} else if util.IsStrmPath(fullPath) {
 			playPath = resolveStrmPlaybackTarget(c.Request.Context(), requested.VideoID, fullPath)
 			if playPath == "" {
 				respondLocalizedError(c, http.StatusNotFound, "播放列表中的 strm 地址失效", "A strm target in the playlist is unavailable")
@@ -637,7 +678,7 @@ func playVideoPlaylist(c *gin.Context) {
 			},
 			Options: mpv.PlayOptions{
 				NewWatchReporter:      localPlaybackReporter(videoID, location.ID, "", ""),
-				ResolveSubtitle:       localSubtitleResolver(videoID, location.ID, fullPath),
+				ResolveSubtitle:       localSubtitleResolver(videoID, location.ID, subtitleBase),
 				SaveSubtitleOffset:    localSubtitleOffsetSaver(videoID),
 				SaveSubtitleSelection: localSubtitleSelectionSaver(videoID),
 				DataDir:               dataDir,
@@ -1519,13 +1560,13 @@ func getThumbnail(c *gin.Context) {
 		return
 	}
 	dataDir := filepath.Dir(cfg.DatabasePath)
-	if video.IsStrm {
+	if video.IsStrm || video.IsEmptyFolder {
 		if path, ok := strmThumbnailPath(cfg.JavCoverDir, video); ok {
 			c.File(path)
 			return
 		}
 		c.Header("Cache-Control", "no-store")
-		respondLocalizedError(c, http.StatusNotFound, "strm 暂无可用封面", "No cover is available for this strm entry yet")
+		respondLocalizedError(c, http.StatusNotFound, "暂无可用封面", "No cover is available for this entry yet")
 		return
 	}
 	if !defaultVideoThumbnailRequested(c) {

@@ -67,7 +67,10 @@ func strmThumbnailPath(coverDir string, video *models.Video) (string, bool) {
 		return "", false
 	}
 	if video.DirectoryRef.Path != "" && video.Path != "" {
-		folder := filepath.Dir(filepath.Join(video.DirectoryRef.Path, filepath.FromSlash(video.Path)))
+		folder := filepath.Join(video.DirectoryRef.Path, filepath.FromSlash(video.Path))
+		if !video.IsEmptyFolder {
+			folder = filepath.Dir(folder)
+		}
 		for _, name := range []string{"backdrop.jpg", "poster.jpg"} {
 			path := filepath.Join(folder, name)
 			if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
@@ -86,4 +89,44 @@ func strmThumbnailPath(coverDir string, video *models.Video) (string, bool) {
 		return cover.FindPath(coverDir, code)
 	}
 	return "", false
+}
+
+// resolvePlayableTargetForVideo finds something mpv/the system player can
+// actually open for a video that may only have an empty-folder placeholder:
+// a real file location first, then a .strm target. It also returns the
+// location path to base external-subtitle lookup on. Both are "" when the
+// entry has no playable file at all.
+func resolvePlayableTargetForVideo(ctx context.Context, videoID int64) (string, string) {
+	if videoID <= 0 {
+		return "", ""
+	}
+	locations, err := dbpkg.Default().ListActiveVideoLocations(ctx, videoID)
+	if err != nil {
+		return "", ""
+	}
+	for _, loc := range locations {
+		if loc.IsEmptyFolder || util.IsStrmPath(loc.RelativePath) {
+			continue
+		}
+		fullPath := filepath.Join(loc.DirectoryRef.Path, filepath.FromSlash(loc.RelativePath))
+		if info, err := os.Stat(fullPath); err == nil && info.Mode().IsRegular() {
+			return fullPath, fullPath
+		}
+	}
+	if target := resolveStrmPlaybackTarget(ctx, videoID, ""); target != "" {
+		for _, loc := range locations {
+			if util.IsStrmPath(loc.RelativePath) {
+				return target, filepath.Join(loc.DirectoryRef.Path, filepath.FromSlash(loc.RelativePath))
+			}
+		}
+		return target, ""
+	}
+	return "", ""
+}
+
+// isDirectoryPath reports whether path exists and is a folder, which for a
+// playback request means an empty-folder entry.
+func isDirectoryPath(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }

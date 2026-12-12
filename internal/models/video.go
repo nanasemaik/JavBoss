@@ -31,6 +31,8 @@ type Video struct {
 	IsStrm        bool   `json:"is_strm,omitempty" gorm:"-"`
 	StrmVersion   string `json:"strm_version,omitempty" gorm:"-"`
 	StrmAvailable *bool  `json:"strm_available,omitempty" gorm:"-"`
+	// IsEmptyFolder marks a coded folder entry with no playable file yet.
+	IsEmptyFolder bool `json:"is_empty_folder,omitempty" gorm:"-"`
 }
 
 const JavScrapeOverrideSkip = ":skip"

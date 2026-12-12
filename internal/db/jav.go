@@ -94,6 +94,7 @@ type JavScanVideo struct {
 	Fingerprint       string    `gorm:"column:fingerprint"`
 	StrmWriteback     bool      `gorm:"column:strm_writeback_enabled"`
 	StrmScrapeFailed  bool      `gorm:"column:strm_scrape_failed"`
+	IsEmptyFolder     bool      `gorm:"column:is_empty_folder"`
 }
 
 // JavUpdateInput contains user-editable JAV metadata fields.
@@ -2849,7 +2850,7 @@ func (store *Store) videosForJavScanQuery(ctx context.Context) *gorm.DB {
 		Joins("LEFT JOIN jav j ON j.id = vl.jav_id").
 		Where("COALESCE(d.is_delete, 0) = 0").
 		Where("COALESCE(d.missing, 0) = 0").
-		Select("vl.id AS location_id, vl.video_id, COALESCE(NULLIF(vl.filename, ''), vl.relative_path) AS filename, vl.jav_id, j.code AS jav_code, vl.updated_at, v.duration_sec, v.jav_scrape_override, vl.relative_path, d.path AS directory_path, vl.directory_id, v.fingerprint, d.strm_writeback_enabled, vl.strm_scrape_failed")
+		Select("vl.id AS location_id, vl.video_id, COALESCE(NULLIF(vl.filename, ''), vl.relative_path) AS filename, vl.jav_id, j.code AS jav_code, vl.updated_at, v.duration_sec, v.jav_scrape_override, vl.relative_path, d.path AS directory_path, vl.directory_id, v.fingerprint, d.strm_writeback_enabled, vl.strm_scrape_failed, vl.is_empty_folder")
 }
 
 // GetJavByCode fetches a jav record by code.

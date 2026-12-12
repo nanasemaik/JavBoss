@@ -121,6 +121,10 @@ for (const goos of ["windows", "linux", "darwin"]) {
     assert.match(ldflags, /-X main\.buildMode=release/);
     assert.match(ldflags, /-X javboss\/internal\/common\.Version=v1\.2\.3-rc\.1(?:\s|$)/);
     assert.equal(ldflags.includes("-H windowsgui"), goos === "windows");
+    assert.equal(
+      ldflags.includes("-extldflags '-Wl,--subsystem,windows'"),
+      goos === "windows",
+    );
     assert.equal(options.env.GOOS, goos);
     assert.equal(options.env.CGO_ENABLED, "1");
     assert.equal(args[args.indexOf("-o") + 1], path.join(ctx.outDir, goos === "windows" ? "javboss.exe" : "javboss"));

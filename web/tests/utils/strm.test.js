@@ -29,3 +29,30 @@ test('strm badges aggregate across jav videos', () => {
     ['STRM', '-C 中字']
   )
 })
+
+test('empty folder badges for a video', () => {
+  assert.deepEqual(
+    strmBadgesForVideo({ is_empty_folder: true, strm_version: 'C' }).map((b) => b.label),
+    ['无文件', '-C 中字']
+  )
+  assert.deepEqual(
+    strmBadgesForVideo({ is_empty_folder: true }).map((b) => b.label),
+    ['无文件']
+  )
+})
+
+test('empty folder badges aggregate across jav videos', () => {
+  assert.deepEqual(
+    strmBadgesForJavItem({ videos: [{ is_empty_folder: true, strm_version: 'C' }] }).map(
+      (b) => b.label
+    ),
+    ['无文件', '-C 中字']
+  )
+  // A playable .strm copy exists, so the title is not file-less.
+  assert.deepEqual(
+    strmBadgesForJavItem({
+      videos: [{ is_empty_folder: true }, { is_strm: true, strm_available: true }],
+    }).map((b) => b.label),
+    ['STRM']
+  )
+})

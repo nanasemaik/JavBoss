@@ -53,6 +53,11 @@ func deleteJavVideoFiles(locations []models.VideoLocation, videoIDs []int64) err
 	var cacheDirs []string
 	// Build and validate the entire plan before removing the first file.
 	for _, loc := range locations {
+		if loc.IsEmptyFolder {
+			// No video file exists; removing the record must not touch the
+			// folder or its artwork/NFO.
+			continue
+		}
 		root := filepath.Clean(loc.DirectoryRef.Path)
 		info, err := os.Stat(root)
 		if loc.DirectoryRef.Missing || !filepath.IsAbs(root) || err != nil || !info.IsDir() {

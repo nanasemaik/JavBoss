@@ -39,6 +39,12 @@ type FileEntry struct {
 	IsStrm        bool
 	StrmTarget    string // resolved playback target (absolute path or URL)
 	StrmAvailable bool
+	// IsEmptyFolder marks a coded movie folder without any video/.strm file.
+	IsEmptyFolder bool
+	// Identity is the code+version identity for .strm/empty-folder entries,
+	// and for real files the folder/filename identity used to adopt a
+	// placeholder record when the actual file appears.
+	Identity util.StrmIdentity
 }
 
 // Summary 汇总一次目录扫描产生的文件与目录变更数量。
@@ -253,7 +259,11 @@ func walkAndReconcileVideoFiles(ctx context.Context, directory models.Directory,
 	// 边遍历文件边做指纹计算和 DB 更新，避免一次性构建全量快照
 	normalizedRoot := filepath.Clean(directory.Path)
 	progress, _ := ctx.Value(directoryScanProgressKey{}).(*directoryScanProgress)
-	return filepath.WalkDir(normalizedRoot, func(candidatePath string, entry fs.DirEntry, walkErr error) error {
+	var emptyCandidates []emptyFolderCandidate
+	// Relative dirs (slash form, "." for root) whose subtree contains a
+	// video/.strm file; coded folders in this set are not empty entries.
+	playableAncestors := map[string]struct{}{}
+	walkErr := filepath.WalkDir(normalizedRoot, func(candidatePath string, entry fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -270,6 +280,26 @@ func walkAndReconcileVideoFiles(ctx context.Context, directory models.Directory,
 		}
 
 		if entry.IsDir() {
+			if candidatePath != normalizedRoot {
+				if rel, err := filepath.Rel(normalizedRoot, filepath.Clean(candidatePath)); err == nil && filepath.IsLocal(rel) {
+					identity := util.IdentifyStrm(entry.Name(), "", "")
+					if identity.Code != "" {
+						info, err := entry.Info()
+						if err != nil {
+							summary.ReadErrors++
+							logging.Error("skip unreadable directory: path=%s err=%v", candidatePath, err)
+							return nil
+						}
+						emptyCandidates = append(emptyCandidates, emptyFolderCandidate{
+							absPath:      filepath.Clean(candidatePath),
+							relativePath: filepath.ToSlash(cleanRelativePath(rel)),
+							name:         entry.Name(),
+							modifiedAt:   info.ModTime().UTC(),
+							identity:     identity,
+						})
+					}
+				}
+			}
 			return nil
 		}
 		// Count every visited file, including non-video files, before video filtering/probing.
@@ -299,6 +329,12 @@ func walkAndReconcileVideoFiles(ctx context.Context, directory models.Directory,
 		relativePath = filepath.ToSlash(cleanRelativePath(relativePath))
 		modTime := info.ModTime().UTC()
 		summary.FilesSeen++
+		for dir := pathDirSlash(relativePath); ; dir = pathDirSlash(dir) {
+			playableAncestors[dir] = struct{}{}
+			if dir == "." {
+				break
+			}
+		}
 
 		// If file unchanged (size + mtime), skip probe and DB touches but mark as seen.
 		pathKey := makePathKey(directory.ID, relativePath)
@@ -346,10 +382,99 @@ func walkAndReconcileVideoFiles(ctx context.Context, directory models.Directory,
 			DurationSec:   durationSec,
 			MediaInfo:     *meta,
 			CloudScanMode: directory.CloudScanMode,
+			Identity:      util.IdentifyStrm(filepath.Base(filepath.Dir(normalizedPath)), info.Name(), ""),
 		}
 
 		return upsertVideo(ctx, fileEntry, state, summary)
 	})
+	if walkErr != nil {
+		return walkErr
+	}
+	return reconcileEmptyFolders(ctx, directory, normalizedRoot, emptyCandidates, playableAncestors, state, summary)
+}
+
+// emptyFolderCandidate is a folder whose name carries a JAV code; it becomes
+// a library entry when its subtree has no video/.strm file.
+type emptyFolderCandidate struct {
+	absPath      string
+	relativePath string
+	name         string
+	modifiedAt   time.Time
+	identity     util.StrmIdentity
+}
+
+func pathDirSlash(p string) string {
+	dir := filepath.ToSlash(filepath.Dir(filepath.FromSlash(p)))
+	if dir == "" {
+		return "."
+	}
+	return dir
+}
+
+func sameStrmIdentity(a, b util.StrmIdentity) bool {
+	return strings.EqualFold(a.Code, b.Code) && a.Version == b.Version
+}
+
+// reconcileEmptyFolders ingests coded folders without any playable file.
+// Nested coded folders do not duplicate: a coded ancestor of a differently
+// coded folder is treated as a category/series folder and skipped, while
+// nested copies of the same code+version keep only the outermost folder.
+func reconcileEmptyFolders(ctx context.Context, directory models.Directory, root string, candidates []emptyFolderCandidate, playableAncestors map[string]struct{}, state *syncState, summary *Summary) error {
+	for _, candidate := range candidates {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, hasPlayable := playableAncestors[candidate.relativePath]; hasPlayable {
+			continue
+		}
+		skip := false
+		for _, other := range candidates {
+			if other.relativePath == candidate.relativePath {
+				continue
+			}
+			if strings.HasPrefix(other.relativePath, candidate.relativePath+"/") && !sameStrmIdentity(other.identity, candidate.identity) {
+				// Differently coded folders inside: this is a category.
+				skip = true
+				break
+			}
+			if strings.HasPrefix(candidate.relativePath, other.relativePath+"/") && sameStrmIdentity(other.identity, candidate.identity) {
+				// Nested copy of the same movie: outermost folder wins.
+				skip = true
+				break
+			}
+		}
+		if skip {
+			continue
+		}
+		summary.FilesSeen++
+		fingerprint := candidate.identity.Fingerprint(directory.ID, candidate.relativePath)
+		pathKey := makePathKey(directory.ID, candidate.relativePath)
+		if existingLoc, ok := state.existingLocationByPath[pathKey]; ok && existingLoc.IsEmptyFolder {
+			if existingVideo := state.existingByID[existingLoc.VideoID]; existingVideo != nil && existingVideo.Fingerprint == fingerprint {
+				state.processedLocationIDs[existingLoc.ID] = struct{}{}
+				state.javLinks.Enqueue(existingLoc.ID)
+				continue
+			}
+		}
+		logging.Info("scan empty folder: root=%s path=%s code=%s", root, candidate.relativePath, candidate.identity.Code)
+		entry := &FileEntry{
+			DirectoryID:   directory.ID,
+			DirectoryPath: root,
+			RelativePath:  candidate.relativePath,
+			AbsolutePath:  candidate.absPath,
+			Filename:      candidate.name,
+			Size:          0,
+			ModifiedAt:    candidate.modifiedAt,
+			Fingerprint:   fingerprint,
+			CloudScanMode: directory.CloudScanMode,
+			IsEmptyFolder: true,
+			Identity:      candidate.identity,
+		}
+		if err := upsertVideo(ctx, entry, state, summary); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // upsertVideo 根据文件指纹复用或创建视频，并写入当前目录中的文件位置。
@@ -372,10 +497,40 @@ func upsertVideo(ctx context.Context, entry *FileEntry, state *syncState, summar
 		}
 	}
 
+	adopted := false
+	if video == nil && !entry.IsStrm && !entry.IsEmptyFolder && entry.Identity.Code != "" {
+		// A real file appeared for a code+version that only had an
+		// empty-folder/.strm placeholder: adopt that record so tags and
+		// play history carry over, then move it to the content fingerprint.
+		placeholderFP := entry.Identity.Fingerprint(entry.DirectoryID, entry.RelativePath)
+		placeholder, err := db.Default().GetVideoByFingerprint(ctx, placeholderFP)
+		if err != nil {
+			logging.Error("lookup placeholder video failed, skip adoption: path=%s err=%v", entry.AbsolutePath, err)
+		} else if placeholder != nil {
+			if err := db.Default().AdoptVideoFingerprint(ctx, placeholder.ID, entry.Fingerprint, entry.Size, entry.DurationSec, entry.MediaInfo); err != nil {
+				logging.Error("adopt placeholder video failed, skip adoption: path=%s err=%v", entry.AbsolutePath, err)
+			} else {
+				video = placeholder
+				video.Fingerprint = entry.Fingerprint
+				video.Size = entry.Size
+				video.DurationSec = entry.DurationSec
+				if entry.MediaInfo.Complete() {
+					video.MediaInfo = entry.MediaInfo
+				}
+				state.existingByID[video.ID] = video
+				adopted = true
+			}
+		}
+	}
+
 	if video != nil {
 		if err := upsertLocationForEntry(ctx, video, entry, state); err != nil {
 			logging.Error("save video location failed, skip: path=%s err=%v", entry.AbsolutePath, err)
 			return nil
+		}
+		if adopted && !entry.CloudScanMode {
+			video.ModifiedAt = entry.ModifiedAt
+			screenshot.EnqueueThumbnailContext(ctx, video)
 		}
 		return nil
 	}
@@ -409,7 +564,7 @@ func upsertVideo(ctx context.Context, entry *FileEntry, state *syncState, summar
 		logging.Error("save video location failed, skip: path=%s err=%v", entry.AbsolutePath, err)
 		return nil
 	}
-	if !entry.CloudScanMode && !entry.IsStrm {
+	if !entry.CloudScanMode && !entry.IsStrm && !entry.IsEmptyFolder {
 		video.ModifiedAt = entry.ModifiedAt
 		screenshot.EnqueueThumbnailContext(ctx, video)
 	}
@@ -426,7 +581,9 @@ func upsertLocationForEntry(ctx context.Context, video *models.Video, entry *Fil
 	}
 	var loc *models.VideoLocation
 	var err error
-	if entry.IsStrm {
+	if entry.IsEmptyFolder {
+		loc, err = db.Default().UpsertEmptyFolderVideoLocation(ctx, video.ID, entry.DirectoryID, entry.RelativePath, entry.ModifiedAt)
+	} else if entry.IsStrm {
 		loc, err = db.Default().UpsertStrmVideoLocation(ctx, video.ID, entry.DirectoryID, entry.RelativePath, entry.ModifiedAt, entry.StrmTarget, entry.StrmAvailable)
 	} else {
 		loc, err = db.Default().UpsertVideoLocation(ctx, video.ID, entry.DirectoryID, entry.RelativePath, entry.ModifiedAt)
@@ -515,6 +672,7 @@ func upsertStrmEntry(ctx context.Context, directory models.Directory, root, absP
 		IsStrm:        true,
 		StrmTarget:    target,
 		StrmAvailable: strmTargetAvailable(ctx, target),
+		Identity:      identity,
 	}
 	return upsertVideo(ctx, entry, state, summary)
 }

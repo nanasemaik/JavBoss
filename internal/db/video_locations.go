@@ -72,16 +72,22 @@ func (store *Store) VideoLocationsByDirectory(ctx context.Context, directoryID i
 
 // UpsertVideoLocation records or updates the on-disk location for a video.
 func (store *Store) UpsertVideoLocation(ctx context.Context, videoID, directoryID int64, relativePath string, modifiedAt time.Time) (*models.VideoLocation, error) {
-	return store.upsertVideoLocation(ctx, videoID, directoryID, relativePath, modifiedAt, "", true)
+	return store.upsertVideoLocation(ctx, videoID, directoryID, relativePath, modifiedAt, "", true, false)
 }
 
 // UpsertStrmVideoLocation records a .strm location with its resolved target
 // and availability from the latest scan.
 func (store *Store) UpsertStrmVideoLocation(ctx context.Context, videoID, directoryID int64, relativePath string, modifiedAt time.Time, strmTarget string, strmAvailable bool) (*models.VideoLocation, error) {
-	return store.upsertVideoLocation(ctx, videoID, directoryID, relativePath, modifiedAt, strmTarget, strmAvailable)
+	return store.upsertVideoLocation(ctx, videoID, directoryID, relativePath, modifiedAt, strmTarget, strmAvailable, false)
 }
 
-func (store *Store) upsertVideoLocation(ctx context.Context, videoID, directoryID int64, relativePath string, modifiedAt time.Time, strmTarget string, strmAvailable bool) (*models.VideoLocation, error) {
+// UpsertEmptyFolderVideoLocation records a coded movie folder that has no
+// video/.strm file yet. RelativePath points at the folder itself.
+func (store *Store) UpsertEmptyFolderVideoLocation(ctx context.Context, videoID, directoryID int64, relativePath string, modifiedAt time.Time) (*models.VideoLocation, error) {
+	return store.upsertVideoLocation(ctx, videoID, directoryID, relativePath, modifiedAt, "", false, true)
+}
+
+func (store *Store) upsertVideoLocation(ctx context.Context, videoID, directoryID int64, relativePath string, modifiedAt time.Time, strmTarget string, strmAvailable bool, isEmptyFolder bool) (*models.VideoLocation, error) {
 	relativePath = cleanRelativePathForDB(relativePath)
 	filename := filepath.Base(filepath.FromSlash(relativePath))
 	if videoID <= 0 || directoryID <= 0 || relativePath == "" {
@@ -91,24 +97,26 @@ func (store *Store) upsertVideoLocation(ctx context.Context, videoID, directoryI
 	// Map create so a false strm_available is stored instead of the column
 	// default (GORM omits zero-value struct fields with defaults).
 	loc := map[string]any{
-		"video_id":       videoID,
-		"directory_id":   directoryID,
-		"relative_path":  relativePath,
-		"filename":       filename,
-		"modified_at":    modifiedAt,
-		"strm_target":    strmTarget,
-		"strm_available": strmAvailable,
+		"video_id":        videoID,
+		"directory_id":    directoryID,
+		"relative_path":   relativePath,
+		"filename":        filename,
+		"modified_at":     modifiedAt,
+		"strm_target":     strmTarget,
+		"strm_available":  strmAvailable,
+		"is_empty_folder": isEmptyFolder,
 	}
 	tx := store.conn.WithContext(ctx)
 	if err := tx.Model(&models.VideoLocation{}).Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "directory_id"}, {Name: "relative_path"}},
 		DoUpdates: clause.Assignments(map[string]any{
-			"video_id":       videoID,
-			"filename":       filename,
-			"modified_at":    modifiedAt,
-			"strm_target":    strmTarget,
-			"strm_available": strmAvailable,
-			"updated_at":     gorm.Expr("CURRENT_TIMESTAMP"),
+			"video_id":        videoID,
+			"filename":        filename,
+			"modified_at":     modifiedAt,
+			"strm_target":     strmTarget,
+			"strm_available":  strmAvailable,
+			"is_empty_folder": isEmptyFolder,
+			"updated_at":      gorm.Expr("CURRENT_TIMESTAMP"),
 		}),
 	}).Create(loc).Error; err != nil {
 		return nil, fmt.Errorf("upsert video location: %w", err)
@@ -185,7 +193,7 @@ func (store *Store) GetPrimaryVideoLocation(ctx context.Context, videoID int64) 
 		Joins("JOIN directory ON directory.id = video_location.directory_id").
 		Where("video_location.video_id = ?", videoID).
 		Where(activeDirectoryWhereSQL("directory")).
-		Order("video_location.strm_available DESC, video_location.id").
+		Order("video_location.is_empty_folder ASC, video_location.strm_available DESC, video_location.id").
 		Preload("DirectoryRef").
 		First(&loc).Error
 	if err != nil {
@@ -424,7 +432,7 @@ func (store *Store) ListActiveVideoLocations(ctx context.Context, videoID int64)
 		Joins("JOIN directory ON directory.id = video_location.directory_id").
 		Where("video_location.video_id = ?", videoID).
 		Where(activeDirectoryWhereSQL("directory")).
-		Order("video_location.strm_available DESC, video_location.id").
+		Order("video_location.is_empty_folder ASC, video_location.strm_available DESC, video_location.id").
 		Preload("DirectoryRef").
 		Find(&locations).Error; err != nil {
 		return nil, fmt.Errorf("list active video locations: %w", err)

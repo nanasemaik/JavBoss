@@ -23,6 +23,10 @@ type VideoLocation struct {
 	// StrmScrapeFailed marks a .strm entry whose scrape failed; automatic
 	// scans do not retry it until a manual scrape is requested.
 	StrmScrapeFailed bool `json:"strm_scrape_failed" gorm:"not null;default:false"`
+	// IsEmptyFolder marks a coded movie folder without any video/.strm file.
+	// RelativePath then points at the folder itself; there is nothing to play
+	// until a file is added and the directory is rescanned.
+	IsEmptyFolder bool `json:"is_empty_folder,omitempty" gorm:"not null;default:false"`
 
 	Video        Video     `json:"-" gorm:"foreignKey:VideoID;references:ID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE"`
 	DirectoryRef Directory `json:"directory,omitempty" gorm:"foreignKey:DirectoryID;references:ID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT"`

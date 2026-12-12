@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -203,6 +204,7 @@ func videoFromLocation(loc models.VideoLocation) models.Video {
 		UpdatedAt:     loc.UpdatedAt,
 		StrmTarget:    loc.StrmTarget,
 		StrmAvailable: loc.StrmAvailable,
+		IsEmptyFolder: loc.IsEmptyFolder,
 		DirectoryRef:  loc.DirectoryRef,
 		Jav:           loc.Jav,
 	}}
@@ -388,7 +390,16 @@ func applyPrimaryLocationFields(video *models.Video) {
 	if video == nil || len(video.Locations) == 0 {
 		return
 	}
-	applyLocationFields(video, video.Locations[0])
+	// Prefer a playable location over an empty-folder placeholder so merged
+	// entries show their real file/.strm state.
+	primary := video.Locations[0]
+	for _, loc := range video.Locations {
+		if !loc.IsEmptyFolder {
+			primary = loc
+			break
+		}
+	}
+	applyLocationFields(video, primary)
 }
 
 func applyLocationFields(video *models.Video, loc models.VideoLocation) {
@@ -404,10 +415,18 @@ func applyLocationFields(video *models.Video, loc models.VideoLocation) {
 	}
 	video.ModifiedAt = loc.ModifiedAt
 	if _, version, ok := util.ParseStrmFingerprint(video.Fingerprint); ok {
-		video.IsStrm = true
 		video.StrmVersion = version
-		available := loc.StrmAvailable
-		video.StrmAvailable = &available
+		if loc.IsEmptyFolder {
+			// Coded folder without a file: not a .strm, and "no file" is
+			// distinct from an unreachable .strm target.
+			video.IsEmptyFolder = true
+			video.IsStrm = false
+			video.StrmAvailable = nil
+		} else {
+			video.IsStrm = true
+			available := loc.StrmAvailable
+			video.StrmAvailable = &available
+		}
 	}
 	video.JavID = loc.JavID
 	video.Jav = loc.Jav
@@ -529,6 +548,36 @@ func (store *Store) CreateVideo(ctx context.Context, video *models.Video) error 
 	}
 	if err := store.conn.WithContext(ctx).Create(video).Error; err != nil {
 		return fmt.Errorf("create video %q: %w", video.Fingerprint, err)
+	}
+	return nil
+}
+
+// AdoptVideoFingerprint moves an existing video row (e.g. an empty-folder or
+// .strm placeholder identified by code+version) onto a real file's content
+// fingerprint, preserving tags, play history and scrape overrides when the
+// actual video file appears.
+func (store *Store) AdoptVideoFingerprint(ctx context.Context, videoID int64, fingerprint string, size, durationSec int64, mediaInfo models.MediaInfo) error {
+	if videoID <= 0 || strings.TrimSpace(fingerprint) == "" {
+		return errors.New("video id and fingerprint are required")
+	}
+	updates := map[string]any{
+		"fingerprint":  fingerprint,
+		"size":         size,
+		"duration_sec": durationSec,
+		"updated_at":   gorm.Expr("CURRENT_TIMESTAMP"),
+	}
+	if mediaInfo.Complete() {
+		raw, err := json.Marshal(mediaInfo)
+		if err != nil {
+			return fmt.Errorf("encode video media info: %w", err)
+		}
+		updates["media_info"] = string(raw)
+	}
+	if err := store.conn.WithContext(ctx).
+		Model(&models.Video{}).
+		Where("id = ?", videoID).
+		Updates(updates).Error; err != nil {
+		return fmt.Errorf("adopt video fingerprint: %w", err)
 	}
 	return nil
 }

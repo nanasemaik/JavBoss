@@ -262,7 +262,7 @@ function StrmWritebackSwitch({ id, checked, onChange, disabled }) {
     <div className="px-4 py-3">
       <label htmlFor={id} className="flex cursor-pointer items-center justify-between gap-4">
         <span className="text-sm font-medium text-zinc-900 dark:text-ui-text">
-          {zh('strm 写回图片和 nfo', 'Write strm artwork and NFO')}
+          {zh('strm / 空文件夹写回图片和 nfo', 'Write strm / empty-folder artwork and NFO')}
         </span>
         <Switch
           size="small"
@@ -281,8 +281,8 @@ function StrmWritebackSwitch({ id, checked, onChange, disabled }) {
       </label>
       <p id={`${id}-help`} className="mt-0.5 text-xs text-zinc-500 dark:text-ui-faint">
         {zh(
-          '开启后，刮削会把缺失的 backdrop.jpg、poster.jpg、截图写回 strm 所在文件夹，并覆盖更新番号 nfo；已有图片不覆盖。关闭时 strm 照样入库、刮削和播放。',
-          'When on, scraping writes missing backdrop.jpg, poster.jpg and shots back into the strm folder and overwrites the code NFO; existing artwork is kept. When off, strm entries still scan, scrape and play.'
+          '开启后，刮削会把缺失的 backdrop.jpg、poster.jpg、截图写回 strm 或空文件夹所在文件夹，并覆盖更新番号 nfo；已有图片不覆盖。关闭时照样入库和刮削。带番号的空文件夹也会入库刮削。',
+          'When on, scraping writes missing backdrop.jpg, poster.jpg and shots back into the strm or empty coded folder and overwrites the code NFO; existing artwork is kept. When off, entries still scan and scrape. Coded empty folders are ingested and scraped too.'
         )}
       </p>
     </div>

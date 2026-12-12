@@ -418,8 +418,14 @@ async function buildBackendRelease(choice, outDir, version) {
     CGO_ENABLED: "1",
   };
   console.log(`[release] 构建后端 (${choice.goos}/${choice.goarch})`);
+  // -H windowsgui alone is ignored by some external linkers (zig cc), which
+  // produced a console-subsystem exe with a visible console window. Passing
+  // --subsystem,windows through -extldflags makes MinGW and zig both emit a
+  // GUI-subsystem binary.
   const ldflags = `-s -w -X main.buildMode=release -X javboss/internal/common.Version=${version}` +
-    (choice.goos === "windows" ? " -H windowsgui" : "");
+    (choice.goos === "windows"
+      ? " -H windowsgui -extldflags '-Wl,--subsystem,windows'"
+      : "");
   await runCommand(
     "go",
     [

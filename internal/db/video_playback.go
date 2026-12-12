@@ -28,12 +28,14 @@ func (store *Store) GetVideoForPlayback(ctx context.Context, videoID, locationID
 		ModifiedAt    time.Time
 		DurationSec   int64
 		MediaInfo     models.MediaInfo `gorm:"serializer:json"`
+		IsEmptyFolder bool
 	}
 	query := store.conn.WithContext(ctx).
 		Table("video_location").
 		Select(`video.id, video.size, video.duration_sec, video.media_info,
 			video_location.id AS location_id, video_location.directory_id,
 			video_location.relative_path AS path, video_location.modified_at,
+			video_location.is_empty_folder,
 			directory.path AS directory_path`).
 		Joins("JOIN video ON video.id = video_location.video_id").
 		Joins("JOIN directory ON directory.id = video_location.directory_id").
@@ -42,21 +44,22 @@ func (store *Store) GetVideoForPlayback(ctx context.Context, videoID, locationID
 	if locationID > 0 {
 		query = query.Where("video_location.id = ?", locationID)
 	}
-	if err := query.Order("video_location.id").Take(&row).Error; err != nil {
+	if err := query.Order("video_location.is_empty_folder ASC, video_location.strm_available DESC, video_location.id").Take(&row).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("get video for playback: %w", err)
 	}
 	return &models.Video{
-		ID:           row.ID,
-		LocationID:   row.LocationID,
-		DirectoryID:  row.DirectoryID,
-		Path:         row.Path,
-		Size:         row.Size,
-		ModifiedAt:   row.ModifiedAt,
-		DurationSec:  row.DurationSec,
-		MediaInfo:    row.MediaInfo,
-		DirectoryRef: models.Directory{ID: row.DirectoryID, Path: row.DirectoryPath},
+		ID:            row.ID,
+		LocationID:    row.LocationID,
+		DirectoryID:   row.DirectoryID,
+		Path:          row.Path,
+		Size:          row.Size,
+		ModifiedAt:    row.ModifiedAt,
+		DurationSec:   row.DurationSec,
+		MediaInfo:     row.MediaInfo,
+		IsEmptyFolder: row.IsEmptyFolder,
+		DirectoryRef:  models.Directory{ID: row.DirectoryID, Path: row.DirectoryPath},
 	}, nil
 }

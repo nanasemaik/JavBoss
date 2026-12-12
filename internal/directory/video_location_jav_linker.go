@@ -152,15 +152,25 @@ func processVideoLocationJavLink(ctx context.Context, batch *javLinkBatch, locat
 	}
 
 	filename := filepath.Base(filepath.FromSlash(v.Filename))
-	isStrm := util.IsStrmPath(filename) || util.IsStrmFingerprint(v.Fingerprint)
+	isEmptyFolder := v.IsEmptyFolder
+	// Empty-folder entries share the .strm code+version identity, scrape
+	// caching, failure marking and write-back rules; only the folder that
+	// receives artwork/NFO differs (the folder itself, not its parent).
+	isStrm := isEmptyFolder || util.IsStrmPath(filename) || util.IsStrmFingerprint(v.Fingerprint)
 	strmAbsPath := ""
+	movieFolder := ""
 	if isStrm && v.DirectoryPath != "" && v.RelativePath != "" {
 		strmAbsPath = filepath.Join(v.DirectoryPath, filepath.FromSlash(v.RelativePath))
+		if isEmptyFolder {
+			movieFolder = strmAbsPath
+		} else {
+			movieFolder = filepath.Dir(strmAbsPath)
+		}
 	}
 	// writeback runs after a successful link (fresh or cached) when the
 	// directory opted in. Cached metadata is reused; no re-scrape happens.
 	writeback := func(javID int64, freshCoverURL string) {
-		if !isStrm || !v.StrmWriteback || javID <= 0 || strmAbsPath == "" {
+		if !isStrm || !v.StrmWriteback || javID <= 0 || movieFolder == "" {
 			return
 		}
 		jav, err := db.Default().GetJavForWriteback(ctx, javID)
@@ -172,7 +182,7 @@ func processVideoLocationJavLink(ctx context.Context, batch *javLinkBatch, locat
 		if batch != nil {
 			coverDir = batch.coverDir
 		}
-		if err := writeStrmSidecars(ctx, coverDir, strmAbsPath, jav, freshCoverURL); err != nil {
+		if err := writeStrmSidecars(ctx, coverDir, movieFolder, jav, freshCoverURL); err != nil {
 			logging.Error("strm writeback failed location=%s code=%s err=%v", filename, jav.Code, err)
 			batch.recordFailure(filename + ": 写回图片/nfo 失败: " + err.Error())
 		}
@@ -222,6 +232,11 @@ func processVideoLocationJavLink(ctx context.Context, batch *javLinkBatch, locat
 		possibleCodes = []string{forcedCode}
 	} else if isStrm {
 		identity := strmIdentityForLocation(v, filename, strmAbsPath)
+		if isEmptyFolder {
+			// The folder name itself carries the code; its parent is a
+			// category/root folder and must not win identification.
+			identity = util.IdentifyStrm(filename, "", "")
+		}
 		if identity.Code != "" {
 			possibleCodes = []string{identity.Code}
 		}

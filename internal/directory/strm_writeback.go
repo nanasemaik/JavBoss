@@ -73,10 +73,11 @@ func inspectStrmImages(folder, code string) strmImageStatus {
 }
 
 // writeStrmSidecars fills missing backdrop/poster/shot images and (re)writes
-// the Emby/Jellyfin NFO in the .strm movie folder. Existing valid images are
-// kept; bad images are replaced. freshCoverURL, when set, is the cover from
-// a just-completed scrape and is downloaded synchronously if needed.
-func writeStrmSidecars(ctx context.Context, coverDir, strmAbsPath string, jav *models.Jav, freshCoverURL string) error {
+// the Emby/Jellyfin NFO in the movie folder (the .strm file's folder, or the
+// empty coded folder itself). Existing valid images are kept; bad images are
+// replaced. freshCoverURL, when set, is the cover from a just-completed
+// scrape and is downloaded synchronously if needed.
+func writeStrmSidecars(ctx context.Context, coverDir, folder string, jav *models.Jav, freshCoverURL string) error {
 	if jav == nil {
 		return errors.New("jav metadata is nil")
 	}
@@ -84,7 +85,6 @@ func writeStrmSidecars(ctx context.Context, coverDir, strmAbsPath string, jav *m
 	if code == "" {
 		return errors.New("jav code is empty")
 	}
-	folder := filepath.Dir(strmAbsPath)
 	var errs []error
 
 	// NFO is always overwritten with the latest (possibly cached) metadata,

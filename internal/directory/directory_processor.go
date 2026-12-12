@@ -305,6 +305,15 @@ func processJavItem(
 			return
 		}
 		video := &item.Videos[i]
+		if video.IsEmptyFolder {
+			summary.Skipped++
+			summary.SkippedItems = append(summary.SkippedItems, DirectoryProcessIssue{
+				Code:       code,
+				SourcePath: reportRelativePath(root, video.Path),
+				Reason:     "无视频文件（空文件夹条目），跳过整理",
+			})
+			continue
+		}
 		source, err := safeDirectoryFilePath(root, video.Path)
 		if err != nil {
 			summary.Failed++
