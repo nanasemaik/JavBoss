@@ -11,14 +11,88 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	dbpkg "javboss/internal/db"
+	"javboss/internal/jav/scrape"
 	"javboss/internal/models"
 	"javboss/internal/util"
 
 	"github.com/gin-gonic/gin"
 )
+
+// A confirmed miss exercises every fallback without reaching external providers.
+type sampleImageMissCache struct {
+	keys []string
+}
+
+func (c *sampleImageMissCache) Get(key string, _ time.Time) ([]byte, bool, error) {
+	c.keys = append(c.keys, key)
+	return []byte(`{"status":"not_found"}`), true, nil
+}
+
+func (*sampleImageMissCache) Set(string, []byte, time.Time) error { return nil }
+
+func TestResolveJavSampleImagesUsesStoredReleaseDate(t *testing.T) {
+	database, err := dbpkg.Open(filepath.Join(t.TempDir(), "samples.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if sqlDB, err := database.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	})
+	deps := newTestDependencies()
+	deps.database = database
+	deps.bindDatabase(t)
+	router := gin.New()
+	router.POST("/jav/items/:id/sample-images", resolveJavSampleImages)
+	const day = int64(1704067200)
+	uncensored, censored := true, false
+	for _, tc := range []struct {
+		code       string
+		release    int64
+		uncensored *bool
+		providers  []string
+	}{
+		{"FC2_PPV_0012345", day, &uncensored, []string{"freejavbt"}},
+		{"ABC-001", day, &censored, []string{"javmenu", "javbus"}},
+		{"FC2-PPV-0012346", 0, nil, []string{"freejavbt"}},
+		{"ABC-002", 0, nil, []string{"javmenu", "javbus"}},
+		{"ABC-003", day, &uncensored, []string{"javbus", "javmenu"}},
+		{"ABC-004", 0, &uncensored, []string{"javbus", "javmenu"}},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			cache := &sampleImageMissCache{}
+			scrape.SetCache(cache)
+			t.Cleanup(func() { scrape.SetCache(nil) })
+			item := models.Jav{Code: tc.code, ReleaseUnix: tc.release, IsUncensored: tc.uncensored}
+			if err := database.Create(&item).Error; err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/jav/items/%d/sample-images", item.ID), nil))
+			if rec.Code != http.StatusOK || len(cache.keys) != len(tc.providers) {
+				t.Fatalf("status=%d lookups=%v", rec.Code, cache.keys)
+			}
+			for i, key := range cache.keys {
+				if tc.release > 0 {
+					var ok bool
+					key, ok = strings.CutPrefix(key, "release:v2:2024-01-01:")
+					if !ok {
+						t.Fatalf("expected dated lookup, got %s", key)
+					}
+				}
+				if strings.HasPrefix(key, "release:") || !strings.Contains(key, ":jav:"+tc.providers[i]+":lookup_jav:") {
+					t.Fatalf("unexpected lookup %s", key)
+				}
+			}
+		})
+	}
+}
 
 func TestFC2SampleImagesRetryAndDisplay(t *testing.T) {
 	deps := newTestDependencies()
@@ -85,6 +159,21 @@ func TestFC2SampleImagesRetryAndDisplay(t *testing.T) {
 	router := gin.New()
 	router.GET("/jav/items/:id/sample-images/:index/:variant", getJavSampleImage)
 	base := fmt.Sprintf("/jav/items/%d/sample-images/", item.ID)
+	t.Run("refresh keeps stored images when FreeJavBT has a cached miss", func(t *testing.T) {
+		cache := &sampleImageMissCache{}
+		scrape.SetCache(cache)
+		t.Cleanup(func() { scrape.SetCache(nil) })
+		router.POST("/jav/items/:id/sample-images", resolveJavSampleImages)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, strings.TrimSuffix(base, "/")+"?refresh=1", nil))
+		if rec.Code != http.StatusNotFound || len(cache.keys) != 1 || !strings.Contains(cache.keys[0], ":jav:freejavbt:") {
+			t.Fatalf("status=%d lookups=%v", rec.Code, cache.keys)
+		}
+		got, err := dbpkg.Default().GetJav(t.Context(), item.ID, nil)
+		if err != nil || !reflect.DeepEqual(got.SampleImages, want) {
+			t.Fatalf("expected original images, got=%v err=%v", got, err)
+		}
+	})
 	for _, tc := range []struct {
 		suffix string
 		status int

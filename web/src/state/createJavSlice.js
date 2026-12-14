@@ -1,3 +1,5 @@
+import { javFilterParams, updateJavItem } from '@/features/jav/api'
+import { javQuery, javQueryKey } from '@/query/listQueries'
 import { getSeriesDisplayName, preferChineseSeries } from '@/features/jav/titleTranslation'
 import { mergeJavItem, mergeJavIdol } from '@/features/jav/entityUpdates'
 import {
@@ -9,6 +11,7 @@ import {
   normalizeSeed,
   generateSeed,
 } from '@/state/model'
+import { defaultJavListFields } from '@/navigation/queryState'
 import { normalizeJavSort } from '@/constants/jav'
 
 export function createJavSlice({ set, get, lists }) {
@@ -49,10 +52,36 @@ export function createJavSlice({ set, get, lists }) {
       void get().loadJavFavoriteGroups('jav', { force: true })
       return Promise.all(refreshed)
     },
+    saveJavItem: async (id, payload) => {
+      const state = get()
+      const filters = javFilterParams(javQuery(state)).toString()
+      const { matches_filter: matches, ...updated } = await updateJavItem(id, payload, filters)
+      const current = get()
+      const sameList = javQueryKey(state) === javQueryKey(current)
+      const remove = sameList && matches === false
+      if (sameList && (!filters || matches === true)) {
+        // The save response is a complete record. Cleared associations may be omitted.
+        set({ javItems: current.javItems.map((item) => (item.id === updated.id ? updated : item)) })
+      }
+      void lists.jav.reconcile(remove ? (item) => item.id === updated.id : undefined, {
+        silent: true,
+        // Refill the original waterfall range even if the edit removed a card.
+        range: current.javItems.length,
+      })
+      return updated
+    },
     patchJavItem: (updated) =>
       set((state) => ({ javItems: mergeJavItem(state.javItems, updated) })),
     patchJavIdol: (updated) =>
-      set((state) => ({ javItems: mergeJavIdol(state.javItems, updated) })),
+      set((state) => ({
+        javItems: mergeJavIdol(state.javItems, updated),
+        javResolvedIdols: state.javResolvedIdols[updated?.id]
+          ? {
+              ...state.javResolvedIdols,
+              [updated.id]: { ...state.javResolvedIdols[updated.id], ...updated },
+            }
+          : state.javResolvedIdols,
+      })),
     setJavError: (message) => set({ javError: message }),
     videoHideJav: false,
     javSort: 'recent',
@@ -97,6 +126,13 @@ export function createJavSlice({ set, get, lists }) {
     javLoading: false,
     javLoadingMore: false,
     javError: null,
+    javResolvedIdols: {},
+    selectJavSidebarIdol: ({ id, name, chinese_name }) =>
+      set((state) => ({
+        javResolvedIdols: { ...state.javResolvedIdols, [id]: { id, name, chinese_name } },
+        ...defaultJavListFields,
+        javIdolIds: [id],
+      })),
     selectJavIdol: (id) =>
       set({
         viewMode: 'jav',

@@ -27,6 +27,10 @@ func TestCommandLookupModes(t *testing.T) {
 		{"CLI default method", []string{"-provider", "javdb-api", "-input", "ABC-001"}, scrape.ProviderJavDBAPI, "LookupJavByCode", "ABC-001"},
 		{"CLI explicit method", []string{"--provider", "minnanoav", "--method", "LookupActressByJapaneseName", "--input", " 女优 名字 "}, scrape.ProviderMinnanoAV, "LookupActressByJapaneseName", "女优 名字"},
 		{"CLI avwiki", []string{"--provider", "avwiki", "--method", "LookupActressByJapaneseName", "--input", "森沢かな"}, scrape.ProviderAVWiki, "LookupActressByJapaneseName", "森沢かな"},
+		{"CLI AirAV", []string{"--provider", "AirAV", "--input", "SSIS-497"}, scrape.ProviderAirAV, "LookupJavByCode", "SSIS-497"},
+		{"CLI FreeJavBT", []string{"--provider", "freejavbt", "--input", "FC2-PPV-2608885"}, scrape.ProviderFreeJavBT, "LookupJavByCode", "FC2-PPV-2608885"},
+		{"CLI R18.dev", []string{"--provider", "r18.dev", "--input", "IPX-398"}, scrape.ProviderR18Dev, "LookupJavByCode", "IPX-398"},
+		{"CLI AVBASE", []string{"--provider", "avbase", "--input", "SSIS-001"}, scrape.ProviderAVBase, "LookupJavByCode", "SSIS-001"},
 		{"CLI jphoo", []string{"--provider", "jphoo", "--input", "MUM-047"}, scrape.ProviderJPHoo, "LookupJavByCode", "MUM-047"},
 		{"CLI case insensitive", []string{"-provider", "JAVDATABASE", "-method", "lookupactressbycode", "-input", "ABC-001"}, scrape.ProviderJavDatabase, "LookupActressByCode", "ABC-001"},
 	} {
@@ -142,7 +146,7 @@ func TestSupportedProviders(t *testing.T) {
 	}{
 		{"LookupActressByCode", []string{"javdatabase"}},
 		{"LookupActressByJapaneseName", []string{"javmodel", "minnanoav", "avwiki"}},
-		{"LookupJavByCode", []string{"javbus", "javdatabase", "javdb", "javdb-api", "avmoo", "avsox", "javmenu", "theporndb", "jphoo"}},
+		{"LookupJavByCode", []string{"javbus", "javdatabase", "javdb", "javdb-api", "avmoo", "avsox", "javmenu", "theporndb", "jphoo", "airav", "avbase", "freejavbt", "r18dev"}},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
 			cmd := newCommand()

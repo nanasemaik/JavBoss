@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -160,17 +161,17 @@ type videoJavScrapeSettingsRequest struct {
 }
 
 type videoJavManualScrapeRequest struct {
-	LocationID   int64    `json:"location_id"`
-	Code         string   `json:"code"`
-	Title        string   `json:"title"`
-	Studio       string   `json:"studio"`
-	Series       string   `json:"series"`
-	ReleaseDate  string   `json:"release_date"`
-	DurationMin  *int     `json:"duration_min"`
-	Tags         []string `json:"tags"`
-	Actors       []string `json:"actors"`
-	CoverURL     string   `json:"cover_url"`
-	IsUncensored *bool    `json:"is_uncensored"`
+	LocationID   int64           `json:"location_id"`
+	Code         string          `json:"code"`
+	Title        string          `json:"title"`
+	Studio       string          `json:"studio"`
+	Series       string          `json:"series"`
+	ReleaseDate  string          `json:"release_date"`
+	DurationMin  *int            `json:"duration_min"`
+	Tags         []string        `json:"tags"`
+	Actors       []string        `json:"actors"`
+	CoverURL     string          `json:"cover_url"`
+	IsUncensored json.RawMessage `json:"is_uncensored"`
 }
 
 type videoJavExistingLinkRequest struct {
@@ -1097,6 +1098,9 @@ func manualVideoJavScrape(c *gin.Context) {
 		messageZH := "手动刮削信息无效"
 		messageEN := "Invalid manual scrape metadata"
 		switch err.Error() {
+		case "is_uncensored must be true, false or null":
+			messageZH = "有码状态必须为未知、有码或无码"
+			messageEN = "Censor state must be unknown, censored or uncensored"
 		case "code is required":
 			messageZH = "番号不能为空"
 			messageEN = "JAV code is required"
@@ -1115,9 +1119,6 @@ func manualVideoJavScrape(c *gin.Context) {
 		case "duration_min must be non-negative":
 			messageZH = "时长不能为负数"
 			messageEN = "Duration cannot be negative"
-		case "is_uncensored is required":
-			messageZH = "请选择有码状态"
-			messageEN = "Censor state is required"
 		}
 		respondLocalizedError(c, http.StatusBadRequest, messageZH, messageEN)
 		return
@@ -1174,7 +1175,7 @@ func parsePositiveVideoID(c *gin.Context) (int64, bool) {
 }
 
 func manualScrapeRequestToJavInfo(req videoJavManualScrapeRequest) (*scrape.JavInfo, error) {
-	code := strings.ToUpper(strings.TrimSpace(req.Code))
+	code := util.NormalizeJavCode(req.Code)
 	if code == "" {
 		return nil, errors.New("code is required")
 	}
@@ -1196,8 +1197,9 @@ func manualScrapeRequestToJavInfo(req videoJavManualScrapeRequest) (*scrape.JavI
 	if durationMin < 0 {
 		return nil, errors.New("duration_min must be non-negative")
 	}
-	if req.IsUncensored == nil {
-		return nil, errors.New("is_uncensored is required")
+	var isUncensored *bool
+	if err := json.Unmarshal(req.IsUncensored, &isUncensored); err != nil {
+		return nil, errors.New("is_uncensored must be true, false or null")
 	}
 	info := &scrape.JavInfo{
 		Code:         code,
@@ -1209,7 +1211,7 @@ func manualScrapeRequestToJavInfo(req videoJavManualScrapeRequest) (*scrape.JavI
 		Tags:         normalizeTextList(req.Tags),
 		Actors:       normalizeTextList(req.Actors),
 		CoverURL:     strings.TrimSpace(req.CoverURL),
-		IsUncensored: req.IsUncensored,
+		IsUncensored: isUncensored,
 		Provider:     scrape.ProviderManualScrape,
 	}
 	return info, nil
@@ -1288,7 +1290,7 @@ func normalizeVideoJavScrapeOverride(req videoJavScrapeSettingsRequest) (string,
 }
 
 func normalizeForcedJavScrapeCode(raw string) (string, bool) {
-	code := strings.ToUpper(strings.TrimSpace(raw))
+	code := util.NormalizeJavCode(raw)
 	if code == "" || len(code) > 64 {
 		return "", false
 	}

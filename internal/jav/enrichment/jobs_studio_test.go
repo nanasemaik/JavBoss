@@ -8,7 +8,6 @@ import (
 	"javboss/internal/models"
 	"reflect"
 	"slices"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,12 +18,12 @@ func TestEnrichStudiosProviderOrder(t *testing.T) {
 	deps := newTestDependencies()
 	uncensored, censored := true, false
 	for _, tc := range []struct {
-		name    string
-		state   *bool
-		studios map[scrape.Provider]string
-		errors  map[scrape.Provider]error
-		want    string
-		retry   bool
+		name     string
+		state    *bool
+		studios  map[scrape.Provider]string
+		errors   map[scrape.Provider]error
+		want     string
+		fallback bool
 	}{
 		{
 			name: "censored prefers javdatabase", state: &censored,
@@ -32,18 +31,29 @@ func TestEnrichStudiosProviderOrder(t *testing.T) {
 			want:    "First Studio",
 		},
 		{
-			name: "censored whitespace remains missing", state: &censored,
+			name: "censored prefers English fallback", state: &censored, fallback: true,
+			studios: map[scrape.Provider]string{scrape.ProviderJavDatabase: "片商", scrape.ProviderR18Dev: "English Studio"},
+			want:    "English Studio",
+		},
+		{
+			name: "censored fallback on failure", state: &censored, fallback: true,
+			errors:  map[scrape.Provider]error{scrape.ProviderJavDatabase: errors.New("http 503")},
+			studios: map[scrape.Provider]string{scrape.ProviderR18Dev: "English Studio"},
+			want:    "English Studio",
+		},
+		{
+			name: "censored whitespace remains missing", fallback: true, state: &censored,
 			studios: map[scrape.Provider]string{scrape.ProviderJavDatabase: "  "},
 			want:    "",
 		},
 		{
-			name: "censored not found remains missing", state: &censored,
+			name: "censored not found remains missing", fallback: true, state: &censored,
 			errors:  map[scrape.Provider]error{scrape.ProviderJavDatabase: scrape.ErrNotFound},
 			studios: map[scrape.Provider]string{},
-			want:    "", retry: true,
+			want:    "",
 		},
 		{
-			name: "censored never falls back to javbus", state: &censored,
+			name: "censored never falls back to javbus", fallback: true, state: &censored,
 			studios: map[scrape.Provider]string{scrape.ProviderJavBus: "Unwanted Studio"},
 		},
 		{
@@ -52,9 +62,20 @@ func TestEnrichStudiosProviderOrder(t *testing.T) {
 			want:    "English Studio",
 		},
 		{
-			name: "uncensored prefers avsox", state: &uncensored,
+			name: "censored skips conflicting local names", state: &censored, fallback: true,
+			studios: map[scrape.Provider]string{scrape.ProviderJavDatabase: "甲社", scrape.ProviderR18Dev: "乙社"},
+		},
+		{
+			name: "uncensored skips conflicting local names", state: &uncensored,
+			studios: map[scrape.Provider]string{scrape.ProviderAvsox: "カリビアンコム", scrape.ProviderJavBus: "一本道"},
+		},
+		{
+			name: "uncensored keeps a sole local name", state: &uncensored,
+			studios: map[scrape.Provider]string{scrape.ProviderJavBus: "一本道"}, want: "一本道",
+		},
+		{
+			name: "uncensored skips conflicting English names", state: &uncensored,
 			studios: map[scrape.Provider]string{scrape.ProviderAvsox: "AVSOX Studio", scrape.ProviderJavBus: "Third Studio"},
-			want:    "AVSOX Studio",
 		},
 		{
 			name: "uncensored falls back on provider failure", state: &uncensored,
@@ -73,6 +94,9 @@ func TestEnrichStudiosProviderOrder(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wantCalls := []scrape.Provider{scrape.ProviderJavDatabase}
+			if tc.fallback {
+				wantCalls = append(wantCalls, scrape.ProviderR18Dev)
+			}
 			if tc.state != nil && *tc.state {
 				wantCalls = []scrape.Provider{scrape.ProviderAvsox, scrape.ProviderJavBus}
 			}
@@ -87,13 +111,13 @@ func TestEnrichStudiosProviderOrder(t *testing.T) {
 			if err := gdb.Create(&series).Error; err != nil {
 				t.Fatal(err)
 			}
-			row := models.Jav{Code: "STUDIO-001", Title: "Original title", ZhTitle: "Original Chinese title", SeriesID: &series.ID, IsUncensored: tc.state}
+			row := models.Jav{ReleaseUnix: testReleaseUnix, Code: "STUDIO-001", Title: "Original title", ZhTitle: "Original Chinese title", SeriesID: &series.ID, IsUncensored: tc.state}
 			if err := gdb.Create(&row).Error; err != nil {
 				t.Fatal(err)
 			}
 			var calls []scrape.Provider
 			var callsMu sync.Mutex
-			lookup := func(_ context.Context, code string, provider scrape.Provider) (*scrape.JavInfo, error) {
+			lookup := func(_ context.Context, code string, provider scrape.Provider, _ int64) (*scrape.JavInfo, error) {
 				callsMu.Lock()
 				calls = append(calls, provider)
 				callsMu.Unlock()
@@ -107,7 +131,7 @@ func TestEnrichStudiosProviderOrder(t *testing.T) {
 				if !ok {
 					return nil, nil
 				}
-				return &scrape.JavInfo{Studio: studio, Title: "Unwanted title", Series: "Unwanted Series", Actors: []string{"Unwanted Idol"}, IsUncensored: &uncensored}, nil
+				return &scrape.JavInfo{ReleaseUnix: testReleaseUnix, Studio: studio, Title: "Unwanted title", Series: "Unwanted Series", Actors: []string{"Unwanted Idol"}, IsUncensored: &uncensored}, nil
 			}
 			if err := run(context.Background(), lookup); err != nil {
 				t.Fatal(err)
@@ -135,13 +159,13 @@ func TestEnrichStudiosProviderOrder(t *testing.T) {
 			if err := run(context.Background(), lookup); err != nil {
 				t.Fatal(err)
 			}
-			if tc.want == "" || tc.retry {
+			if tc.want == "" {
 				slices.Sort(calls)
 				if !reflect.DeepEqual(calls, wantCalls) {
-					t.Fatalf("missing or non-English studio not retried: calls=%v", calls)
+					t.Fatalf("missing studio not retried: calls=%v", calls)
 				}
 			} else if len(calls) != 0 {
-				t.Fatalf("English studio scanned again: calls=%v", calls)
+				t.Fatalf("linked studio scanned again: calls=%v", calls)
 			}
 		})
 	}
@@ -150,18 +174,18 @@ func TestEnrichStudiosProviderOrder(t *testing.T) {
 func TestEnrichStudiosPreservesConcurrentManualEdit(t *testing.T) {
 	deps := newTestDependencies()
 	gdb := openEnrichmentTestDB(deps, t)
-	row := models.Jav{Code: "STUDIO-001"}
+	row := models.Jav{ReleaseUnix: testReleaseUnix, Code: "STUDIO-001"}
 	if err := gdb.Create(&row).Error; err != nil {
 		t.Fatal(err)
 	}
-	err := enrichCensoredStudios(context.Background(), func(ctx context.Context, _ string, provider scrape.Provider) (*scrape.JavInfo, error) {
+	err := enrichCensoredStudios(context.Background(), func(ctx context.Context, _ string, provider scrape.Provider, _ int64) (*scrape.JavInfo, error) {
 		if provider == scrape.ProviderJavDatabase {
 			if err := dbpkg.Default().UpdateJavStudio(ctx, row.ID, "Manual Studio"); err != nil {
 				t.Error(err)
 				return nil, err
 			}
 		}
-		return &scrape.JavInfo{Studio: "Automatic Studio"}, nil
+		return &scrape.JavInfo{ReleaseUnix: testReleaseUnix, Studio: "Automatic Studio"}, nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -177,17 +201,17 @@ func TestEnrichStudiosPreservesConcurrentManualEdit(t *testing.T) {
 func TestEnrichStudiosStopsOnCancellation(t *testing.T) {
 	deps := newTestDependencies()
 	gdb := openEnrichmentTestDB(deps, t)
-	row := models.Jav{Code: "STUDIO-001"}
+	row := models.Jav{ReleaseUnix: testReleaseUnix, Code: "STUDIO-001"}
 	if err := gdb.Create(&row).Error; err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var calls atomic.Int32
-	err := enrichCensoredStudios(ctx, func(context.Context, string, scrape.Provider) (*scrape.JavInfo, error) {
+	err := enrichCensoredStudios(ctx, func(context.Context, string, scrape.Provider, int64) (*scrape.JavInfo, error) {
 		calls.Add(1)
 		cancel()
-		return &scrape.JavInfo{Studio: "Canceled Studio"}, nil
+		return &scrape.JavInfo{ReleaseUnix: testReleaseUnix, Studio: "Canceled Studio"}, nil
 	})
 	if !errors.Is(err, context.Canceled) || calls.Load() != 1 {
 		t.Fatalf("cancellation: err=%v calls=%d", err, calls.Load())
@@ -200,7 +224,7 @@ func TestEnrichStudiosStopsOnCancellation(t *testing.T) {
 	}
 }
 
-func TestEnrichStudiosQueriesProvidersConcurrentlyAndMergesNames(t *testing.T) {
+func TestEnrichStudiosQueriesProvidersConcurrentlyWithoutCreatingAliases(t *testing.T) {
 	deps := newTestDependencies()
 	gdb := openEnrichmentTestDB(deps, t)
 	studio := models.JavStudio{Name: "元の片商"}
@@ -208,7 +232,7 @@ func TestEnrichStudiosQueriesProvidersConcurrentlyAndMergesNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	uncensored := true
-	row := models.Jav{Code: "STUDIO-001", StudioID: &studio.ID, IsUncensored: &uncensored}
+	row := models.Jav{ReleaseUnix: testReleaseUnix, Code: "STUDIO-001", IsUncensored: &uncensored}
 	if err := gdb.Create(&row).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +244,7 @@ func TestEnrichStudiosQueriesProvidersConcurrentlyAndMergesNames(t *testing.T) {
 		scrape.ProviderAvsox:  "元の片商",
 		scrape.ProviderJavBus: "English Studio",
 	}
-	err := enrichUncensoredStudios(ctx, func(ctx context.Context, _ string, provider scrape.Provider) (*scrape.JavInfo, error) {
+	err := enrichUncensoredStudios(ctx, func(ctx context.Context, _ string, provider scrape.Provider, _ int64) (*scrape.JavInfo, error) {
 		if started.Add(1) == 2 {
 			close(ready)
 		}
@@ -228,7 +252,7 @@ func TestEnrichStudiosQueriesProvidersConcurrentlyAndMergesNames(t *testing.T) {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-ready:
-			return &scrape.JavInfo{Studio: names[provider]}, nil
+			return &scrape.JavInfo{ReleaseUnix: testReleaseUnix, Studio: names[provider]}, nil
 		}
 	})
 	if err != nil {
@@ -237,15 +261,59 @@ func TestEnrichStudiosQueriesProvidersConcurrentlyAndMergesNames(t *testing.T) {
 	if err := gdb.Preload("Studio").First(&row, row.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if row.Studio.Name != "English Studio" || *row.StudioID != studio.ID {
+	if row.Studio.Name != "English Studio" || *row.StudioID == studio.ID {
 		t.Fatalf("unexpected canonical studio: %+v", row.Studio)
 	}
 	var aliases []string
-	if err := gdb.Model(&models.JavStudioAlias{}).Where("jav_studio_id = ?", studio.ID).Pluck("alias", &aliases).Error; err != nil {
+	if err := gdb.Model(&models.JavStudioAlias{}).Pluck("alias", &aliases).Error; err != nil {
 		t.Fatal(err)
 	}
-	sort.Strings(aliases)
-	if !reflect.DeepEqual(aliases, []string{"元の片商"}) {
+	if len(aliases) != 0 {
 		t.Fatalf("aliases=%v", aliases)
+	}
+}
+
+func TestRebuildRestartsStudioWorkers(t *testing.T) {
+	database := openEnrichmentTestDB(newTestDependencies(), t)
+	original := models.JavStudio{Name: "Merged"}
+	if err := database.Create(&original).Error; err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	works := []models.Jav{
+		{Code: "CEN-001", ReleaseUnix: testReleaseUnix, StudioID: &original.ID},
+		{Code: "UNC-001", ReleaseUnix: testReleaseUnix, StudioID: &original.ID, IsUncensored: &yes},
+	}
+	if err := database.Create(&works).Error; err != nil {
+		t.Fatal(err)
+	}
+	scrape.SetCache(&metadataLookupCache{values: map[string]scrape.JavInfo{
+		testReleaseKey + "v4:jav:javdatabase:lookup_jav:CEN-001": {ReleaseUnix: testReleaseUnix, Studio: "First Studio"},
+		testReleaseKey + "v4:jav:avsox:lookup_jav:UNC-001":       {ReleaseUnix: testReleaseUnix, Studio: "Second Studio"},
+	}})
+	defer scrape.SetCache(nil)
+	StartStudioEnrichment(t.Context(), time.Hour)
+	defer func() {
+		studios.mu.Lock()
+		defer studios.mu.Unlock()
+		studios.stopLocked()
+		studios.start = nil
+	}()
+	if err := RebuildStudios(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var names []string
+		if err := database.Raw("SELECT s.name FROM jav j JOIN jav_studio s ON s.id=j.studio_id ORDER BY j.code").Scan(&names).Error; err != nil {
+			t.Fatal(err)
+		}
+		if slices.Equal(names, []string{"First Studio", "Second Studio"}) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected both studio workers to refill links, got %v", names)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

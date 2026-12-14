@@ -9,8 +9,8 @@ var active atomic.Pointer[queue]
 
 // Start configures and starts cover downloads. Call once before starting consumers.
 // An empty directory disables background downloads.
-func Start(ctx context.Context, coverDir string) {
-	q := newQueue(coverDir)
+func Start(ctx context.Context, coverDir string, lookupMetadata metadataLookup) {
+	q := newQueue(coverDir, lookupMetadata)
 	active.Store(q)
 	q.Start(ctx)
 }
@@ -39,7 +39,16 @@ func Ensure(ctx context.Context, code string) (string, bool) {
 	if path, ok := FindPath(q.coverDir, code); ok {
 		return path, true
 	}
-	if err := downloadCoverFromProviders(ctx, q.coverDir, q.providers, code); err != nil {
+	var uncensored *bool
+	var releaseUnix int64
+	if q.lookupMetadata != nil {
+		var err error
+		uncensored, releaseUnix, err = q.lookupMetadata(ctx, code)
+		if err != nil {
+			return "", false
+		}
+	}
+	if err := downloadCoverFromProviders(ctx, q.coverDir, code, uncensored, releaseUnix); err != nil {
 		return "", false
 	}
 	return FindPath(q.coverDir, code)

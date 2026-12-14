@@ -35,6 +35,10 @@ const providerNames = {
   javmenu: 'JavMenu',
   minnanoav: 'MinnanoAV',
   avwiki: 'AV Wiki',
+  airav: 'AirAV',
+  avbase: 'AVBASE',
+  freejavbt: 'FreeJavBT',
+  r18dev: 'R18.dev',
 }
 
 function resultLabel(result) {

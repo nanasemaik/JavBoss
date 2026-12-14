@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -198,7 +199,7 @@ func (movie *javDBAPIMovie) metadataTitle() string {
 	return strings.TrimSpace(movie.ZhTitle)
 }
 
-func (p *JavDBAPIClient) movieByCode(ctx context.Context, code string) (*javDBAPIMovie, error) {
+func (p *JavDBAPIClient) movieByCode(ctx context.Context, code string, releaseUnix ...int64) (*javDBAPIMovie, error) {
 	code = javDBAPIQueryCode(code)
 	if code == "" {
 		return nil, metadata.ErrNotFound
@@ -218,12 +219,35 @@ func (p *JavDBAPIClient) movieByCode(ctx context.Context, code string) (*javDBAP
 	if err := json.Unmarshal(search.Movies, &movies); err != nil {
 		return nil, fmt.Errorf("javdb-api: decode search results: %w", err)
 	}
-	id, err := resolveJavDBAPIMovieID(movies, code)
+	ids, err := resolveJavDBAPIMovieIDs(movies, code, len(releaseUnix) > 0)
 	if err != nil {
 		logging.Info("javdb-api search unmatched: code=%q candidates=%d err=%v", code, len(movies), err)
 		return nil, err
 	}
-	logging.Info("javdb-api search matched: code=%q movie_id=%s candidates=%d", code, id, len(movies))
+	var best *javDBAPIMovie
+	var selection metadata.ReleaseDateSelection
+	for _, id := range ids {
+		movie, err := p.movieDetail(ctx, code, id)
+		if len(releaseUnix) > 0 && errors.Is(err, metadata.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if selection.Consider(parseutil.ParseDateUnix(movie.ReleaseDate), releaseUnix...) {
+			best = movie
+			if selection.Exact() {
+				break
+			}
+		}
+	}
+	if best == nil {
+		return nil, metadata.ErrNotFound
+	}
+	return best, nil
+}
+
+func (p *JavDBAPIClient) movieDetail(ctx context.Context, code, id string) (*javDBAPIMovie, error) {
 	var data json.RawMessage
 	if err := p.get(ctx, "/api/v4/movies/"+url.PathEscape(id), nil, &data); err != nil {
 		return nil, err
@@ -249,33 +273,37 @@ func (p *JavDBAPIClient) movieByCode(ctx context.Context, code string) (*javDBAP
 }
 
 // Separators are part of the number: 053026_001 and 053026-001 must not match.
-func resolveJavDBAPIMovieID(movies []javDBAPIMovie, code string) (string, error) {
-	var id string
+func resolveJavDBAPIMovieIDs(movies []javDBAPIMovie, code string, allowMultiple bool) ([]string, error) {
+	var ids []string
 	for _, movie := range movies {
 		if !strings.EqualFold(javDBAPIQueryCode(movie.Number), javDBAPIQueryCode(code)) {
 			continue
 		}
-		if movie.ID == "" {
-			return "", fmt.Errorf("javdb-api: matched movie has no id")
+		id := string(movie.ID)
+		if id == "" {
+			return nil, fmt.Errorf("javdb-api: matched movie has no id")
 		}
-		if id != "" && id != string(movie.ID) {
-			return "", fmt.Errorf("javdb-api: ambiguous code %q", code)
+		if slices.Contains(ids, id) {
+			continue
 		}
-		id = string(movie.ID)
+		if !allowMultiple && len(ids) > 0 {
+			return nil, fmt.Errorf("javdb-api: ambiguous code %q", code)
+		}
+		ids = append(ids, id)
 	}
-	if id != "" {
-		return id, nil
+	if len(ids) == 0 {
+		return nil, metadata.ErrNotFound
 	}
-	return "", metadata.ErrNotFound
+	return ids, nil
 }
 
-func (p *JavDBAPIClient) LookupJavByCode(ctx context.Context, code string) (*metadata.JavInfo, error) {
-	movie, err := p.movieByCode(ctx, code)
+func (p *JavDBAPIClient) LookupJavByCode(ctx context.Context, code string, releaseUnix ...int64) (*metadata.JavInfo, error) {
+	movie, err := p.movieByCode(ctx, code, releaseUnix...)
 	if err != nil {
 		return nil, err
 	}
 	info := &metadata.JavInfo{
-		Title: movie.metadataTitle(), ZhTitle: strings.TrimSpace(movie.ZhTitle), Code: strings.TrimSpace(movie.Number),
+		Title: movie.metadataTitle(), Code: strings.TrimSpace(movie.Number),
 		Studio: strings.TrimSpace(movie.MakerName), Series: strings.TrimSpace(movie.SeriesName),
 		ReleaseUnix: parseutil.ParseDateUnix(movie.ReleaseDate), CoverURL: parseutil.ResolveSampleImageURL(p.baseURL, movie.CoverURL),
 		Provider: metadata.ProviderJavDBAPI, SampleImages: []metadata.SampleImage{},

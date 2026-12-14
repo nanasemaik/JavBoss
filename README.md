@@ -78,10 +78,10 @@ curl -fsSL https://raw.githubusercontent.com/Solr159/JavBoss/main/scripts/instal
 
 点击下载对应系统的最新版发布包并解压：
 
-- [Windows](https://github.com/Solr159/JavBoss/releases/download/v2.1.8/javboss-v2.1.8-windows-x86_64.zip)
-- [Linux](https://github.com/Solr159/JavBoss/releases/download/v2.1.8/javboss-v2.1.8-linux-x86_64.zip)
-- [macOS-x86_64](https://github.com/Solr159/JavBoss/releases/download/v2.1.8/javboss-v2.1.8-macos-x86_64.zip)（适用于 Intel 芯片的 macOS）
-- [macOS-arm64](https://github.com/Solr159/JavBoss/releases/download/v2.1.8/javboss-v2.1.8-macos-arm64.zip)（适用于 M 芯片的 macOS）
+- [Windows](https://github.com/Solr159/JavBoss/releases/download/v2.2.1/javboss-v2.2.1-windows-x86_64.zip)
+- [Linux](https://github.com/Solr159/JavBoss/releases/download/v2.2.1/javboss-v2.2.1-linux-x86_64.zip)
+- [macOS-x86_64](https://github.com/Solr159/JavBoss/releases/download/v2.2.1/javboss-v2.2.1-macos-x86_64.zip)（适用于 Intel 芯片的 macOS）
+- [macOS-arm64](https://github.com/Solr159/JavBoss/releases/download/v2.2.1/javboss-v2.2.1-macos-arm64.zip)（适用于 M 芯片的 macOS）
 
 也可以前往 [Releases](https://github.com/Solr159/JavBoss/releases) 页面查看所有版本。
 
@@ -146,8 +146,7 @@ Docker 部署下默认只能使用网页播放器，如需使用 MPV 可参考[C
 **注意事项：**
   - 能够正常访问外网是获取 JAV 数据的前提。
   - JavBoss 只会读取不会主动修改目录里的任何内容，请放心添加。
-  - 你可以随时关闭应用程序，下次打开所有任务会自动重启。
-  - JAV 模式下的女优详情、厂商、系列等信息会逐渐补齐，请耐心等待（补齐速度：女优≈厂商>系列）。
+  - 女优详情、厂商、系列等信息刚开始时缺失是正常现象，JavBoss 会在后台逐渐补齐（补齐速度：女优≈厂商>系列）。
 
 ## 目录扫描和 JAV 刮削说明
 
@@ -204,7 +203,7 @@ docker compose up -d
 2. 点击浏览器工具栏中的“JavBoss 助手”，在“连接设置”中填写 JavBoss 访问地址和 API 令牌，点击“测试连接”确认可用。
 3. 按需开启功能，设置修改后自动保存。
 
-扩展不是必须的，有以上需要的可[点击此处](https://github.com/Solr159/JavBoss/releases/download/browser-extension-v0.15.1/javboss-browser-extension-v0.15.1.zip)下载。
+扩展不是必须的，有以上需要的可[点击此处](https://github.com/Solr159/JavBoss/releases/download/v2.2.0/javboss-browser-extension-v0.15.2.zip)下载。
 
 
 ## Client 模式

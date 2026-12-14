@@ -9,6 +9,7 @@ import (
 	"javboss/internal/common/logging"
 	"javboss/internal/db"
 	"javboss/internal/jav/scrape"
+	"javboss/internal/util"
 )
 
 // StartUncensoredIdolEnrichment periodically enriches uncensored JAV idols.
@@ -16,7 +17,7 @@ func StartUncensoredIdolEnrichment(ctx context.Context, interval time.Duration) 
 	startPeriodicJob(ctx, interval, "uncensored jav idols", EnrichUncensoredIdols)
 }
 
-// EnrichUncensoredIdols fills missing idols through AVSOX.
+// EnrichUncensoredIdols fills missing idols through AVSOX, then FreeJavBT.
 // Only JAVs explicitly marked uncensored are eligible.
 func EnrichUncensoredIdols(ctx context.Context) error {
 	items, err := db.Default().ListJavsMissingIdols(ctx)
@@ -28,15 +29,18 @@ func EnrichUncensoredIdols(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if (item.IsUncensored != nil && *item.IsUncensored) != true {
+		if item.IsUncensored == nil || !*item.IsUncensored {
 			continue
 		}
 		code := strings.TrimSpace(item.Code)
 		if code == "" {
 			continue
 		}
-		for _, provider := range []scrape.Provider{scrape.ProviderAvsox} {
-			info, err := scrape.LookupJavByCode(ctx, code, provider)
+		if fc2, ok := util.NormalizeFC2Code(code); ok {
+			code = fc2
+		}
+		for _, provider := range []scrape.Provider{scrape.ProviderAvsox, scrape.ProviderFreeJavBT} {
+			info, err := scrape.LookupJavByCodeAndDate(ctx, code, provider, item.ReleaseUnix)
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return ctxErr
 			}
@@ -58,7 +62,7 @@ func EnrichUncensoredIdols(ctx context.Context) error {
 			if len(names) == 0 {
 				continue
 			}
-			if updated, err := db.Default().AppendJavIdolsIfMissingForProvider(ctx, item.ID, names, provider); err != nil {
+			if updated, err := db.Default().AppendJavIdolsIfMissingForProvider(ctx, item, names, provider); err != nil {
 				logging.Error("update jav idols failed provider=%s id=%d code=%s err=%v", provider, item.ID, code, err)
 				continue
 			} else if updated {

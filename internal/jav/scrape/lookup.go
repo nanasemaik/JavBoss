@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
+
+	"javboss/internal/jav/scrape/metadata"
 )
 
 // LookupJavByCode queries the default client.
@@ -11,7 +14,13 @@ func LookupJavByCode(ctx context.Context, code string, provider Provider) (*JavI
 	return defaultMetadataClient.LookupJavByCode(ctx, code, provider)
 }
 
-func (c *MetadataClient) LookupJavByCode(ctx context.Context, code string, provider Provider) (*JavInfo, error) {
+// LookupJavByCodeAndDate matches a known release date within the provider tolerance.
+func LookupJavByCodeAndDate(ctx context.Context, code string, provider Provider, releaseUnix int64) (*JavInfo, error) {
+	return defaultMetadataClient.LookupJavByCode(ctx, code, provider, releaseUnix)
+}
+
+// LookupJavByCode optionally filters results by proximity to a UTC release date.
+func (c *MetadataClient) LookupJavByCode(ctx context.Context, code string, provider Provider, releaseUnix ...int64) (*JavInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -23,11 +32,37 @@ func (c *MetadataClient) LookupJavByCode(ctx context.Context, code string, provi
 	if !ok {
 		return nil, fmt.Errorf("%s: lookup_jav: %w", provider, ErrUnsupportedOperation)
 	}
-	key := providerLookupCacheKey(provider, implementation, "lookup_jav", code)
+	codeKey := providerLookupCacheKey(provider, implementation, "lookup_jav", code)
+	key := codeKey
+	if len(releaseUnix) > 0 {
+		if len(releaseUnix) != 1 || releaseUnix[0] <= 0 {
+			return nil, ErrNotFound
+		}
+		key = "release:v2:" + time.Unix(releaseUnix[0], 0).UTC().Format(time.DateOnly) + ":" + codeKey
+	}
 	if cached, ok, err := lookupCacheGet[JavInfo](c, key); ok {
+		if cached != nil && !metadata.MatchesProviderReleaseDate(cached.ReleaseUnix, releaseUnix...) {
+			return nil, ErrNotFound
+		}
 		return cached, err
 	}
-	result, err := lookup.LookupJavByCode(ctx, code)
+	if len(releaseUnix) > 0 {
+		// A code-only search may have cached the first of several editions.
+		// Only direct detail endpoints can safely reuse an inexact hit.
+		matches := metadata.MatchesReleaseDate
+		switch provider {
+		case ProviderJavMenu, ProviderJavBus, ProviderJavDatabase, ProviderR18Dev:
+			matches = metadata.MatchesProviderReleaseDate
+		}
+		cached, ok, err := lookupCacheGet[JavInfo](c, codeKey)
+		if ok && err == nil && cached != nil && matches(cached.ReleaseUnix, releaseUnix...) {
+			return cached, nil
+		}
+	}
+	result, err := lookup.LookupJavByCode(ctx, code, releaseUnix...)
+	if err == nil && result != nil && !metadata.MatchesProviderReleaseDate(result.ReleaseUnix, releaseUnix...) {
+		result, err = nil, ErrNotFound
+	}
 	cacheableLookupResult(c, key, result, err)
 	return result, err
 }

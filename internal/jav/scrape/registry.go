@@ -8,10 +8,14 @@ import (
 	"time"
 
 	"javboss/internal/common/logging"
+	"javboss/internal/jav/scrape/airav"
+	"javboss/internal/jav/scrape/avbase"
 	"javboss/internal/jav/scrape/avmoo"
 	"javboss/internal/jav/scrape/avsox"
 	"javboss/internal/jav/scrape/avwiki"
+	"javboss/internal/jav/scrape/freejavbt"
 	"javboss/internal/jav/scrape/internal/baseurl"
+	"javboss/internal/jav/scrape/internal/moviepage"
 	"javboss/internal/jav/scrape/javbus"
 	"javboss/internal/jav/scrape/javdatabase"
 	"javboss/internal/jav/scrape/javdb"
@@ -20,6 +24,7 @@ import (
 	"javboss/internal/jav/scrape/javmodel"
 	"javboss/internal/jav/scrape/jphoo"
 	"javboss/internal/jav/scrape/minnanoav"
+	"javboss/internal/jav/scrape/r18dev"
 	"javboss/internal/jav/scrape/theporndb"
 	"javboss/internal/util"
 )
@@ -53,7 +58,7 @@ var defaultMetadataClient = NewMetadataClient(nil, nil)
 
 func defaultProviders() map[Provider]any {
 	result := make(map[Provider]any)
-	for _, id := range []Provider{ProviderJavBus, ProviderJavDatabase, ProviderJavDB, ProviderJavDBAPI, ProviderAvmoo, ProviderAvsox, ProviderJavMenu, ProviderJavModel, ProviderMinnanoAV, ProviderThePornDB, ProviderAVWiki, ProviderJPHoo} {
+	for _, id := range []Provider{ProviderJavBus, ProviderJavDatabase, ProviderJavDB, ProviderJavDBAPI, ProviderAvmoo, ProviderAvsox, ProviderJavMenu, ProviderJavModel, ProviderMinnanoAV, ProviderThePornDB, ProviderAVWiki, ProviderJPHoo, ProviderAirAV, ProviderAVBase, ProviderFreeJavBT, ProviderR18Dev} {
 		httpClient := newCachedProviderHTTPClient(id)
 		result[id], _ = newProvider(id, httpClient)
 	}
@@ -63,7 +68,11 @@ func defaultProviders() map[Provider]any {
 // Normal lookups cache failed URLs for every provider. Availability checks use
 // newProviderHTTPClient directly so they always reach the network.
 func newCachedProviderHTTPClient(id Provider) *http.Client {
-	return util.WithNegativeCache(newProviderHTTPClient(id))
+	client := newProviderHTTPClient(id)
+	if id == ProviderJavDatabase {
+		return util.WithNegativeCachePolicy(client, javdatabase.NegativeCachePolicy())
+	}
+	return util.WithNegativeCache(client)
 }
 
 // newProviderHTTPClient creates a new connection pool with the site's settings.
@@ -74,6 +83,8 @@ func newProviderHTTPClient(id Provider) *http.Client {
 		return javdb.NewHTTPClient()
 	case ProviderJavDBAPI:
 		return util.NewHTTPClient(20 * time.Second)
+	case ProviderAirAV, ProviderAVBase, ProviderFreeJavBT, ProviderR18Dev:
+		return moviepage.NewHTTPClient()
 	case ProviderAvmoo:
 		return avmoo.NewHTTPClient()
 	case ProviderAvsox:
@@ -109,6 +120,14 @@ func newProvider(id Provider, httpClient *http.Client) (any, error) {
 		return avwiki.New(httpClient), nil
 	case ProviderJPHoo:
 		return jphoo.New(httpClient), nil
+	case ProviderFreeJavBT:
+		return freejavbt.New(httpClient), nil
+	case ProviderAirAV:
+		return airav.New(httpClient), nil
+	case ProviderR18Dev:
+		return r18dev.New(httpClient), nil
+	case ProviderAVBase:
+		return avbase.New(httpClient), nil
 	default:
 		return nil, ErrUnsupportedProvider
 	}

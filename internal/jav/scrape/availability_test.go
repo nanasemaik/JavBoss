@@ -94,7 +94,7 @@ type availabilityMovie struct {
 }
 
 func (*availabilityMovie) OriginURL() string { return "https://provider.invalid" }
-func (p *availabilityMovie) LookupJavByCode(ctx context.Context, code string) (*JavInfo, error) {
+func (p *availabilityMovie) LookupJavByCode(ctx context.Context, code string, releaseUnix ...int64) (*JavInfo, error) {
 	return p.lookup(ctx, code)
 }
 func availabilityTestClient(lookup func(context.Context, string) (*JavInfo, error)) *MetadataClient {
@@ -240,13 +240,13 @@ func TestAvailabilityUsesFreshClientsAndBypassesLookupCache(t *testing.T) {
 func TestAvailabilityProvidersCoverRegistry(t *testing.T) {
 	c := NewMetadataClient(nil, nil)
 	providers := c.AvailabilityProviders()
-	if len(providers) != 12 || len(providers) != len(c.providers) {
+	if len(providers) != 16 || len(providers) != len(c.providers) {
 		t.Fatalf("providers=%+v", providers)
 	}
 	wantOrder := []Provider{
 		ProviderJavBus, ProviderJavMenu, ProviderJavDB, ProviderJPHoo, ProviderJavDatabase,
 		ProviderAvmoo, ProviderThePornDB, ProviderJavModel, ProviderAvsox,
-		ProviderMinnanoAV, ProviderJavDBAPI, ProviderAVWiki,
+		ProviderMinnanoAV, ProviderJavDBAPI, ProviderAVWiki, ProviderAirAV, ProviderAVBase, ProviderFreeJavBT, ProviderR18Dev,
 	}
 	for i, p := range providers {
 		if p.Domain == "" || p.Sample == "" || p.ID != wantOrder[i] {
@@ -377,6 +377,28 @@ func TestAvailabilityCacheDiscardsStaleInFlightResults(t *testing.T) {
 				}
 			} else if cached == nil || cached.Status != "ok" {
 				t.Fatalf("stale result replaced latest: %+v", cached)
+			}
+		})
+	}
+}
+
+func TestAirAVAvailabilityAcceptsEitherTitle(t *testing.T) {
+	for _, tc := range []struct{ name, original, chinese, want string }{
+		{"localized title", "", "中文标题", "ok"},
+		{"original only", "Original", "", "ok"},
+		{"code and localized title", "SSIS-001", "中文标题", "ok"},
+		{"empty", "", " ", "invalid_response"},
+		{"code only", "", " SSIS-001 ", "invalid_response"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			movie := &availabilityMovie{lookup: func(_ context.Context, code string) (*JavInfo, error) {
+				return &JavInfo{Code: code, Title: tc.original, ZhTitle: tc.chinese}, nil
+			}}
+			client := NewMetadataClient(map[Provider]any{ProviderAirAV: movie}, nil)
+			client.availabilityFactory = func(Provider, *http.Client) (any, error) { return movie, nil }
+			result, err := client.CheckAvailability(t.Context(), ProviderAirAV)
+			if err != nil || result.Status != tc.want {
+				t.Fatalf("result=%+v err=%v", result, err)
 			}
 		})
 	}

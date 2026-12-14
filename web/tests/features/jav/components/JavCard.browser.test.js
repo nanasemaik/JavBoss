@@ -179,22 +179,22 @@ test(
     await evaluate(`document.activeElement.blur()`)
     await waitFor(`!document.querySelector('.jav-card-rating-editing')`)
     await evaluate(`document.querySelector('button[aria-label="Display"]').click()`)
-    const coverMode = `document.querySelector('[role="radiogroup"][aria-label="Cover display mode"] input:checked')`
+    const cardMode = `document.querySelector('[role="radiogroup"][aria-label="Card display mode"] input:checked')`
     const fullRating = `document.querySelector('[role="switch"][aria-label="Show full favorite-rating hearts"]')`
-    await waitFor(coverMode)
+    await waitFor(cardMode)
     assert.equal(await evaluate(`Boolean(${fullRating})`), false)
     await evaluate(
-      `${coverMode}.closest('[role="radiogroup"]').querySelector('input[value="landscape"]').click()`
+      `${cardMode}.closest('[role="radiogroup"]').querySelector('input[value="landscape"]').click()`
     )
     await waitFor(fullRating)
     assert.equal(await evaluate(`${fullRating}.getAttribute('aria-checked')`), 'true')
     await evaluate(`document.querySelector('[aria-label="Close settings"]').click()`)
-    await waitFor(`!${coverMode}`)
+    await waitFor(`!${cardMode}`)
     await evaluate(`document.querySelector('button[aria-label="Display"]').click()`)
-    await waitFor(coverMode)
-    await waitFor(`!${coverMode}.matches(':disabled') && ${coverMode}.value === 'portrait'`)
+    await waitFor(cardMode)
+    await waitFor(`!${cardMode}.matches(':disabled') && ${cardMode}.value === 'portrait'`)
     await evaluate(`document.querySelector('[aria-label="Close settings"]').click()`)
-    await waitFor(`!${coverMode}`)
+    await waitFor(`!${cardMode}`)
     await evaluate(
       `window.testStore.setState(state => ({config: {...state.config, jav_card_portrait: false}}))`
     )
@@ -300,7 +300,7 @@ test(
     await command('Page.navigate', { url: `${origin}/tests/fixtures/app.html?view=jav` })
     const frame = `document.querySelector('.jav-card .card-hover-scope')`
     const img = `document.querySelector('.jav-card .card-hover-scope img')`
-    const coverMode = `document.querySelector('[role="radiogroup"][aria-label="Cover display mode"] input:checked')`
+    const cardMode = `document.querySelector('[role="radiogroup"][aria-label="Card display mode"] input:checked')`
     await waitFor(frame)
     await waitFor(`${img}?.naturalWidth === 800`)
     assert.equal(await evaluate(`getComputedStyle(${img}).objectFit`), 'cover')
@@ -315,7 +315,7 @@ test(
     assert.equal(await evaluate(`Boolean(${cropButton})`), false)
     const openSettings = async () => {
       await evaluate(`document.querySelector('button[aria-label="Display"]').click()`)
-      await waitFor(coverMode)
+      await waitFor(cardMode)
     }
     const clickDialogButton = async (text) => {
       await evaluate(
@@ -323,12 +323,12 @@ test(
       )
     }
     await openSettings()
-    assert.equal(await evaluate(`${coverMode}.value`), 'landscape')
+    assert.equal(await evaluate(`${cardMode}.value`), 'landscape')
     await evaluate(
-      `${coverMode}.closest('[role="radiogroup"]').querySelector('input[value="portrait"]').click()`
+      `${cardMode}.closest('[role="radiogroup"]').querySelector('input[value="portrait"]').click()`
     )
     await clickDialogButton('Save')
-    await waitFor(`!${coverMode} && ${img} && getComputedStyle(${img}).objectFit === 'cover'`)
+    await waitFor(`!${cardMode} && ${img} && getComputedStyle(${img}).objectFit === 'cover'`)
     assert.equal(await evaluate('window.testStore.getState().config.jav_card_portrait'), true)
     assert.equal(await evaluate(`getComputedStyle(${img}).objectPosition`), '100% 50%')
     const dimensions = await evaluate(`(() => {
@@ -412,30 +412,76 @@ test(
     )
     // Closing without saving keeps portrait mode when the settings are reopened.
     await openSettings()
-    assert.equal(await evaluate(`${coverMode}.value`), 'portrait')
+    assert.equal(await evaluate(`${cardMode}.value`), 'portrait')
     await evaluate(
-      `${coverMode}.closest('[role="radiogroup"]').querySelector('input[value="landscape"]').click()`
+      `${cardMode}.closest('[role="radiogroup"]').querySelector('input[value="landscape"]').click()`
     )
     await evaluate(`document.querySelector('[aria-label="Close settings"]').click()`)
-    await waitFor(`!${coverMode}`)
+    await waitFor(`!${cardMode}`)
     await openSettings()
-    await waitFor(`!${coverMode}.matches(':disabled') && ${coverMode}.value === 'portrait'`)
+    await waitFor(`!${cardMode}.matches(':disabled') && ${cardMode}.value === 'portrait'`)
     assert.equal(await evaluate(`getComputedStyle(${img}).objectFit`), 'cover')
     await evaluate(
-      `${coverMode}.closest('[role="radiogroup"]').querySelector('input[value="landscape"]').click()`
+      `${cardMode}.closest('[role="radiogroup"]').querySelector('input[value="landscape"]').click()`
     )
     await clickDialogButton('Save')
-    await waitFor(`!${coverMode} && ${img} && getComputedStyle(${img}).objectFit === 'contain'`)
+    await waitFor(`!${cardMode} && ${img} && getComputedStyle(${img}).objectFit === 'contain'`)
     assert.equal(await evaluate('window.testStore.getState().config.jav_card_portrait'), false)
     assert.equal(await evaluate(`Boolean(${cropButton})`), false)
     assert.equal(await evaluate(`${frame}.getBoundingClientRect().width`), landscapeWidth)
     await openSettings()
-    assert.equal(await evaluate(`${coverMode}.value`), 'landscape')
+    assert.equal(await evaluate(`${cardMode}.value`), 'landscape')
     await clickDialogButton('Restore defaults')
-    await waitFor(`${coverMode}.value === 'portrait'`)
+    await waitFor(`${cardMode}.value === 'portrait'`)
     await clickDialogButton('Save')
-    await waitFor(`!${coverMode} && ${img} && getComputedStyle(${img}).objectFit === 'cover'`)
+    await waitFor(`!${cardMode} && ${img} && getComputedStyle(${img}).objectFit === 'cover'`)
     assert.equal(await evaluate('window.testStore.getState().config.jav_card_portrait'), true)
+  }
+)
+
+test(
+  'portrait cards keep date and duration icons visible beside watch progress',
+  { skip: browserUnavailable, timeout: 60000 },
+  async (t) => {
+    const { origin, command, evaluate, waitFor } = await openBrowser(t, {
+      cacheDir: 'node_modules/.vite-jav-card-test',
+    })
+    await command('Page.navigate', { url: `${origin}/tests/fixtures/app.html?view=jav` })
+    await waitFor('document.querySelector(".jav-card")')
+    await evaluate(`window.testStore.setState(state => ({
+      config: {...state.config, jav_card_portrait: true},
+      javItems: state.javItems.map(item => ({
+        ...item, release_unix: 1704067200, duration_min: 120, watched_ms: 900000
+      }))
+    }))`)
+    await waitFor(`document.querySelector('.jav-card .watch-time-icons')`)
+    for (const width of [176, 183, 184, 193, 198]) {
+      const layout = await evaluate(`(() => {
+        const card = document.querySelector('.jav-card');
+        card.style.width = '${width}px';
+        const indicator = card.querySelector('.watch-time-icons');
+        const progress = indicator.getBoundingClientRect();
+        const title = indicator.parentElement.previousElementSibling.getBoundingClientRect();
+        const release = card.querySelector('[aria-label="Release date"]');
+        const date = release.querySelector('svg').getBoundingClientRect();
+        const dateText = release.nextElementSibling.getBoundingClientRect();
+        const duration = card.querySelector('[aria-label="Duration"] svg').getBoundingClientRect();
+        const text = card.querySelector('[title="120 min"]').getBoundingClientRect();
+        return {
+          aligned: date.left === title.left && progress.right === title.right,
+          visible: date.width > 0 && duration.width > 0,
+          sameRow: date.top === duration.top && text.top === dateText.top &&
+            duration.top + duration.height / 2 === progress.top + progress.height / 2,
+          spacing: duration.left - dateText.right,
+          gap: progress.left - text.right,
+        };
+      })()`)
+      assert.equal(layout.spacing, 6)
+      assert.ok(
+        layout.aligned && layout.visible && layout.sameRow && layout.gap >= 0,
+        `${width}px: ${JSON.stringify(layout)}`
+      )
+    }
   }
 )
 

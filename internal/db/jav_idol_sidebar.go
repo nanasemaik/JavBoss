@@ -18,22 +18,20 @@ type JavIdolSidebarItem struct {
 	SearchTerms []string `json:"search_terms,omitempty" gorm:"-"`
 }
 
-// ListJavIdolSidebar returns every matching idol in a single query, including
-// idols without visible works. Search includes the existing name and alias rules.
+// ListJavIdolSidebar returns all matching idols with visible works in one query.
 func (store *Store) ListJavIdolSidebar(ctx context.Context, search string, favoriteGroupID int64) ([]JavIdolSidebarItem, error) {
 	var rows []struct {
 		JavIdolSidebarItem
-		RomanName    string
-		JapaneseName string
-		Aliases      string
+		RomanName string
+		Aliases   string
 	}
 	query := applyJavIdolSearch(store.conn.WithContext(ctx).Table("jav_idol ji"), search)
 	query = applyJavIdolFavoriteGroup(query, favoriteGroupID)
 	if err := query.
-		Select(`ji.id, ji.name, ji.chinese_name, ji.roman_name, ji.japanese_name,
-			COALESCE(idol_work_counts.work_count, 0) AS work_count,
+		Select(`ji.id, ji.name, ji.chinese_name, ji.roman_name,
+			idol_work_counts.work_count,
 			(SELECT GROUP_CONCAT(jia.alias, char(10)) FROM jav_idol_alias jia WHERE jia.jav_idol_id = ji.id) AS aliases`).
-		Joins("LEFT JOIN (?) idol_work_counts ON idol_work_counts.jav_idol_id = ji.id", store.buildVisibleIdolWorkCountQuery(ctx, nil)).
+		Joins("JOIN (?) idol_work_counts ON idol_work_counts.jav_idol_id = ji.id", store.buildVisibleIdolWorkCountQuery(ctx, nil)).
 		Order("work_count DESC, ji.name ASC, ji.id ASC").
 		Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list jav idol sidebar: %w", err)
@@ -44,7 +42,7 @@ func (store *Store) ListJavIdolSidebar(ctx context.Context, search string, favor
 	readings := make(map[rune]string)
 	for i, row := range rows {
 		items[i] = row.JavIdolSidebarItem
-		names := []string{row.RomanName, row.JapaneseName}
+		names := []string{row.RomanName}
 		if row.Aliases != "" {
 			names = append(names, strings.Split(row.Aliases, "\n")...)
 		}

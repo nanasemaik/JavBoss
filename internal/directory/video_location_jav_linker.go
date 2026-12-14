@@ -146,8 +146,7 @@ func processVideoLocationJavLink(ctx context.Context, batch *javLinkBatch, locat
 		return err
 	}
 
-	override := normalizeJavScrapeOverride(v.JavScrapeOverride)
-	if override == models.JavScrapeOverrideSkip {
+	if strings.EqualFold(strings.TrimSpace(v.JavScrapeOverride), models.JavScrapeOverrideSkip) {
 		return nil
 	}
 
@@ -197,7 +196,7 @@ func processVideoLocationJavLink(ctx context.Context, batch *javLinkBatch, locat
 		batch.recordFailure(filename + ": " + reason)
 	}
 
-	forcedCode := forcedJavScrapeCode(override)
+	forcedCode := forcedJavScrapeCode(v.JavScrapeOverride)
 	if forcedCode == "" {
 		if v.JavID != nil {
 			writeback(*v.JavID, "")
@@ -212,9 +211,10 @@ func processVideoLocationJavLink(ctx context.Context, batch *javLinkBatch, locat
 			return nil
 		}
 	} else if v.JavID != nil {
-		if strings.EqualFold(strings.TrimSpace(v.JavCode), forcedCode) {
-			// Manual re-scrape of the same code: refresh metadata below by
-			// clearing the link first, so the NFO gets updated data.
+		if matchesForcedJavCode(v.JavCode, forcedCode) {
+			// Manual re-scrape of the same code: for .strm/empty-folder
+			// entries refresh metadata below by clearing the link first,
+			// so the NFO gets updated data.
 			if !isStrm {
 				return nil
 			}
@@ -227,9 +227,9 @@ func processVideoLocationJavLink(ctx context.Context, batch *javLinkBatch, locat
 		v.JavCode = ""
 	}
 
-	var possibleCodes []string
+	var candidates util.JavCodeCandidates
 	if forcedCode != "" {
-		possibleCodes = []string{forcedCode}
+		candidates = javScrapeCodesForVideo(filename, forcedCode)
 	} else if isStrm {
 		identity := strmIdentityForLocation(v, filename, strmAbsPath)
 		if isEmptyFolder {
@@ -238,17 +238,27 @@ func processVideoLocationJavLink(ctx context.Context, batch *javLinkBatch, locat
 			identity = util.IdentifyStrm(filename, "", "")
 		}
 		if identity.Code != "" {
-			possibleCodes = []string{identity.Code}
+			// Treat the identified code like a manual code so censored,
+			// uncensored and FC2 providers are all tried for it.
+			candidates = javScrapeCodesForVideo(identity.Code, identity.Code)
 		}
 	} else {
-		possibleCodes = javScrapeCodesForVideo(filename, forcedCode)
+		candidates = javScrapeCodesForVideo(filename, forcedCode)
 	}
+	possibleCodes := candidates.All()
 	if len(possibleCodes) == 0 {
 		markScrapeFailed("无法识别番号")
 		return nil
 	}
+	// Manual records retain the entered spelling even when the provider
+	// uses a canonical code.
+	if forcedCode != "" && forcedCode != possibleCodes[0] {
+		possibleCodes = append([]string{forcedCode}, possibleCodes...)
+	}
 
-	if forcedCode == "" {
+	// Link an already-known JAV from cache, except for a manual .strm
+	// re-scrape, which must fetch fresh metadata to update the NFO.
+	if forcedCode == "" || !isStrm {
 		if linked, javID := linkExistingJav(ctx, v, possibleCodes); linked {
 			if isStrm && v.StrmScrapeFailed {
 				_ = db.Default().SetVideoLocationStrmScrapeFailed(ctx, v.LocationID, false)
@@ -258,11 +268,7 @@ func processVideoLocationJavLink(ctx context.Context, batch *javLinkBatch, locat
 		}
 	}
 
-	uncensoredPossibleCodes := util.ExtractUncensoredCodesFromName(filename)
-	if forcedCode != "" || isStrm {
-		uncensoredPossibleCodes = possibleCodes
-	}
-	info, err := scrape.ResolveJavByCodes(ctx, possibleCodes, uncensoredPossibleCodes)
+	info, err := scrape.ResolveJavByCodes(ctx, candidates)
 	if errors.Is(err, scrape.ErrNotFound) {
 		markScrapeFailed("刮削网站未找到番号 " + strings.Join(possibleCodes, ","))
 		return nil
@@ -334,38 +340,35 @@ func linkExistingJav(ctx context.Context, v *db.JavScanVideo, possibleCodes []st
 	return false, 0
 }
 
-func javScrapeCodesForVideo(filename, forcedCode string) []string {
-	forcedCode = strings.TrimSpace(forcedCode)
-	if forcedCode != "" {
-		return []string{forcedCode}
+func matchesForcedJavCode(linked, forced string) bool {
+	if strings.EqualFold(strings.TrimSpace(linked), forced) {
+		return true
 	}
-	return util.ExtractCodeFromName(filename)
+	fc2, ok := util.NormalizeFC2Code(forced)
+	if !ok {
+		return false
+	}
+	current, ok := util.NormalizeFC2Code(linked)
+	return ok && current == fc2
 }
 
-func normalizeJavScrapeOverride(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if strings.EqualFold(raw, models.JavScrapeOverrideSkip) {
-		return models.JavScrapeOverrideSkip
+func javScrapeCodesForVideo(filename, forcedCode string) util.JavCodeCandidates {
+	forcedCode = strings.TrimSpace(forcedCode)
+	if fc2, ok := util.NormalizeFC2Code(forcedCode); ok {
+		return util.JavCodeCandidates{FC2: []string{fc2}}
 	}
-	if strings.HasPrefix(strings.ToLower(raw), models.JavScrapeOverrideManualPrefix) {
-		code := strings.TrimSpace(raw[len(models.JavScrapeOverrideManualPrefix):])
-		if code == "" {
-			return ""
-		}
-		return models.JavScrapeOverrideManualPrefix + strings.ToUpper(code)
+	if forcedCode != "" {
+		return util.JavCodeCandidates{Censored: []string{forcedCode}, Uncensored: []string{forcedCode}}
 	}
-	return strings.ToUpper(raw)
+	return util.ExtractJavCodeCandidates(filename)
 }
 
 func forcedJavScrapeCode(override string) string {
-	override = normalizeJavScrapeOverride(override)
+	override = util.NormalizeJavScrapeOverride(override)
 	if override == "" || override == models.JavScrapeOverrideSkip {
 		return ""
 	}
-	if strings.HasPrefix(strings.ToLower(override), models.JavScrapeOverrideManualPrefix) {
-		return strings.TrimSpace(override[len(models.JavScrapeOverrideManualPrefix):])
-	}
-	return override
+	return strings.TrimPrefix(override, models.JavScrapeOverrideManualPrefix)
 }
 
 func enqueueCover(code string) {
